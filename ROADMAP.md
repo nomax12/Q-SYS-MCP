@@ -91,9 +91,14 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 
 ---
 
-### Phase 4 — Fleet Scale, Guardrails & Ecosystem Bridges
+### Phase 4 — Fleet Scale, Deployment, Guardrails & Ecosystem Bridges
+- [ ] **NETGEAR Align Controller (GB406) & Docker On-Prem Deployment** *(Planned)*
+  - Package `q-sys-mcp` as a lightweight Docker container (`Dockerfile` + `docker-compose.yml` with `network_mode: host` for QDP multicast UDP `2467`, QRC TCP `1710`, and Core Manager HTTPS `443`) running in Streamable HTTP mode (`--http --host 0.0.0.0 --port 3171`).
+  - Target host: **NETGEAR Align Controller (GB406)** (Ubuntu + Docker AV rack appliance already on the client's AV-over-IP VLAN) or any Linux/Docker mini-PC.
+  - Add optional `MCP_AUTH_TOKEN` Bearer auth on `/mcp` so remote/cloud agents can connect securely over Tailscale, WireGuard, Cloudflare Tunnel, or client VPN.
+  - Note: verify third-party Docker container support on the target GB406 firmware before deploying.
 - [ ] **Q-SYS Reflect Cloud API Integration**
-  - Optional adapter for managing multi-site Cores through Q-SYS Reflect when direct LAN QRC access isn't available.
+  - Cloud fleet-monitoring adapter for multi-site Core/peripheral inventory, alerts, event logs, and firmware visibility when no local host is on-site (note: Reflect does not replace local QRC for real-time DSP control, self-healing, or meter tracing).
 - [ ] **Policy Engine & Guardrails**
   - Per-Core policy profiles: `read_only`, `safe_remediation` (max gain dB cap, protected component denylist), and `full_control`.
   - Audit log of every control write made by an agent (who/what changed, old value → new value, timestamp).
