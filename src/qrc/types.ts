@@ -138,10 +138,13 @@ export interface StatusHistoryEntry {
 }
 
 export interface WriteAuditEntry {
+  id: string;
+  batchId?: string;
   timestamp: string;
   coreId: string;
-  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot";
+  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot" | "rollback";
   target: string;
   previousValue?: unknown;
   newValue: unknown;
+  rolledBack?: boolean;
 }

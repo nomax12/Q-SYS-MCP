@@ -150,14 +150,19 @@ export class CoreManager {
     }
   }
 
-  recordAudit(entry: Omit<WriteAuditEntry, "timestamp">): void {
-    this.auditLog.push({
+  private auditSeq = 1;
+
+  recordAudit(entry: Omit<WriteAuditEntry, "id" | "timestamp">): WriteAuditEntry {
+    const full: WriteAuditEntry = {
+      id: `audit-${String(this.auditSeq++).padStart(4, "0")}`,
       timestamp: new Date().toISOString(),
       ...entry,
-    });
+    };
+    this.auditLog.push(full);
     if (this.auditLog.length > this.maxAuditEntries) {
       this.auditLog.shift();
     }
+    return full;
   }
 
   getAuditLog(coreId?: string, limit = 50): WriteAuditEntry[] {
@@ -165,5 +170,96 @@ export class CoreManager {
       ? this.auditLog.filter((e) => e.coreId === coreId)
       : this.auditLog;
     return filtered.slice(-limit);
+  }
+
+  /**
+   * Rolls back reversible control/component writes by auditId, batchId, or last N entries.
+   */
+  async rollback(options: {
+    coreId?: string;
+    auditId?: string;
+    batchId?: string;
+    count?: number;
+  }): Promise<{
+    rolledBack: Array<{ auditId: string; target: string; restored: unknown }>;
+    skipped: Array<{ auditId: string; reason: string }>;
+  }> {
+    const core = this.resolveCore(options.coreId);
+    this.assertWritable(core, "rollback");
+
+    let candidates = this.auditLog.filter(
+      (e) =>
+        e.coreId === core.config.id &&
+        !e.rolledBack &&
+        (e.action === "set_control" || e.action === "set_component")
+    );
+
+    if (options.auditId) {
+      candidates = candidates.filter((e) => e.id === options.auditId);
+    } else if (options.batchId) {
+      candidates = candidates.filter((e) => e.batchId === options.batchId);
+    } else {
+      const count = Math.max(1, options.count ?? 1);
+      candidates = candidates.slice(-count);
+    }
+
+    // Apply in reverse chronological order so stacked edits unwind cleanly
+    const toRevert = [...candidates].reverse();
+    const rolledBack: Array<{ auditId: string; target: string; restored: unknown }> = [];
+    const skipped: Array<{ auditId: string; reason: string }> = [];
+
+    for (const entry of toRevert) {
+      if (!entry.previousValue) {
+        skipped.push({ auditId: entry.id, reason: "No previousValue captured for this entry" });
+        continue;
+      }
+
+      if (entry.action === "set_control") {
+        const prev = entry.previousValue as { Value?: number; String?: string };
+        const restoreVal = prev.Value !== undefined ? prev.Value : prev.String;
+        if (restoreVal === undefined) {
+          skipped.push({ auditId: entry.id, reason: "Previous control value was empty" });
+          continue;
+        }
+        await core.client.setNamedControl(entry.target, restoreVal);
+        entry.rolledBack = true;
+        this.recordAudit({
+          coreId: core.config.id,
+          action: "rollback",
+          target: entry.target,
+          previousValue: entry.newValue,
+          newValue: restoreVal,
+        });
+        rolledBack.push({ auditId: entry.id, target: entry.target, restored: restoreVal });
+      } else if (entry.action === "set_component") {
+        const prev = entry.previousValue as {
+          Controls?: Array<{ Name: string; Value?: number; String?: string }>;
+        };
+        const controlsToRestore = (prev.Controls ?? [])
+          .filter((c) => c.Value !== undefined || c.String !== undefined)
+          .map((c) => ({
+            Name: c.Name,
+            Value: c.Value !== undefined ? c.Value : c.String!,
+          }));
+
+        if (controlsToRestore.length === 0) {
+          skipped.push({ auditId: entry.id, reason: "No previous component control values captured" });
+          continue;
+        }
+
+        await core.client.setComponentValues(entry.target, controlsToRestore);
+        entry.rolledBack = true;
+        this.recordAudit({
+          coreId: core.config.id,
+          action: "rollback",
+          target: entry.target,
+          previousValue: entry.newValue,
+          newValue: controlsToRestore,
+        });
+        rolledBack.push({ auditId: entry.id, target: entry.target, restored: controlsToRestore });
+      }
+    }
+
+    return { rolledBack, skipped };
   }
 }

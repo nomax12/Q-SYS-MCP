@@ -2,6 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { CoreManager } from "../qrc/manager.js";
 import { collectSystemHealth, diagnoseSystem } from "../diagnostics/analyzer.js";
+import {
+  runRoomReadinessCheck,
+  runSelfHeal,
+  traceSignalPath,
+} from "../diagnostics/selfHeal.js";
 
 function jsonResult(data: unknown) {
   return {
@@ -487,6 +492,102 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
         const { config, client } = manager.resolveCore(coreId);
         const ok = await client.changeGroupDestroy(groupId);
         return jsonResult({ coreId: config.id, groupId, destroyed: ok });
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  // --- Self-Healing, Signal-Path Tracing & Readiness Tools ---
+
+  server.tool(
+    "qsys_self_heal",
+    "Run automated, safety-guarded self-healing on a Q-SYS Core. Previews safe fixes by default (dryRun=true) or applies and verifies them (dryRun=false): wakes Standby amps, pulses Reconnect on faulted/missing plugins, attenuates clipping inputs, and optionally unmutes channels (refusing if gain exceeds maxGainDbForUnmute). Every change is tagged with a batchId for 1-click rollback via qsys_rollback.",
+    {
+      coreId: coreIdSchema,
+      nameFilter: z.string().optional().describe("Optional substring filter to scope healing to a specific room or subsystem."),
+      dryRun: z.boolean().default(true).describe("If true (default), previews planned fixes without modifying the Core. Set false to execute and verify."),
+      allowWakeStandby: z.boolean().default(true).describe("Wake amplifiers/devices in Standby mode."),
+      allowPluginReconnect: z.boolean().default(true).describe("Pulse Reconnect/Reset triggers on Fault/Missing/Compromised plugins."),
+      allowClipAttenuation: z.boolean().default(true).describe("Automatically attenuate gain on clipping input/DSP stages."),
+      clipAttenuationDb: z.number().min(1).max(24).default(6).describe("dB reduction applied when attenuating a clipping stage (default 6 dB)."),
+      allowUnmute: z.boolean().default(false).describe("Allow unmuting muted channels (default false for safety)."),
+      maxGainDbForUnmute: z.number().default(0).describe("Safety cap: refuse to unmute any stage whose gain exceeds this dB value (default 0 dB)."),
+      verifyDelayMs: z.number().int().min(0).max(10000).default(250).describe("Milliseconds to wait after applying fixes before re-verifying health."),
+    },
+    async (args) => {
+      try {
+        const report = await runSelfHeal(manager, args);
+        return jsonResult(report);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "qsys_rollback",
+    "Safely roll back previous control or component writes recorded in the audit log — by batchId (e.g. an entire qsys_self_heal run), specific auditId, or the last N writes.",
+    {
+      coreId: coreIdSchema,
+      batchId: z.string().optional().describe("Roll back all writes from a specific self-heal batchId."),
+      auditId: z.string().optional().describe("Roll back a single audit entry by its auditId."),
+      count: z.number().int().min(1).max(50).default(1).describe("Number of most recent reversible writes to undo (used when batchId and auditId are omitted)."),
+    },
+    async ({ coreId, batchId, auditId, count }) => {
+      try {
+        const result = await manager.rollback({ coreId, batchId, auditId, count });
+        return jsonResult(result);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "qsys_trace_signal_path",
+    "Trace audio signal flow across ordered stages (or auto-discovered audio components) using live ChangeGroup meter sampling, gain, mute, standby, and status checks to pinpoint exactly where audio stops.",
+    {
+      coreId: coreIdSchema,
+      stages: z
+        .array(z.string())
+        .optional()
+        .describe("Optional ordered list of component Code Names representing the audio chain (e.g. ['Mic_Preamp', 'Main_Gain', 'Amp_CXQ_4K4']). If omitted, auto-discovers audio components."),
+      nameFilter: z.string().optional().describe("Optional substring filter when auto-discovering stages."),
+      sampleMs: z.number().int().min(50).max(5000).default(300).describe("Meter sampling window in milliseconds (default 300ms)."),
+      silenceThresholdDb: z.number().default(-60).describe("dB threshold below which a metered stage is considered silent (default -60 dB)."),
+    },
+    async ({ coreId, stages, nameFilter, sampleMs, silenceThresholdDb }) => {
+      try {
+        const { config, client } = manager.resolveCore(coreId);
+        const report = await traceSignalPath(client, config.id, {
+          stages,
+          nameFilter,
+          sampleMs,
+          silenceThresholdDb,
+        });
+        return jsonResult(report);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "qsys_room_readiness_check",
+    "Run a pre-meeting or daily room readiness sweep across a Core or room subset. Optionally recalls a known-good 'Ready' snapshot and/or runs self-healing before returning a READY / DEGRADED / NOT_READY verdict.",
+    {
+      coreId: coreIdSchema,
+      nameFilter: z.string().optional().describe("Optional substring filter to scope readiness to a specific room."),
+      autoHeal: z.boolean().default(false).describe("If true, automatically runs qsys_self_heal (dryRun=false) during the readiness check."),
+      allowUnmute: z.boolean().default(false).describe("Passed to self-healing if autoHeal is true."),
+      readySnapshotName: z.string().optional().describe("Optional Snapshot Controller name to recall before checking readiness."),
+      readySnapshotBank: z.number().int().min(1).optional().describe("Optional 1-indexed Snapshot bank number to recall."),
+    },
+    async (args) => {
+      try {
+        const report = await runRoomReadinessCheck(manager, args);
+        return jsonResult(report);
       } catch (err) {
         return errorResult(err);
       }

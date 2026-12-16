@@ -63,10 +63,11 @@ export class MockQsysCore {
   }
 
   private seedDefaultDesign(withIssues: boolean): void {
-    // 1. Main Gain component (healthy)
+    // 1. Main Gain component (healthy, with RMS meter)
     this.addComponent("Main_Gain", "gain", [
       { Name: "gain", Type: "Float", Value: -12, String: "-12.0dB", Position: 0.7, ValueMin: -100, ValueMax: 20 },
       { Name: "mute", Type: "Boolean", Value: 0, String: "unmuted", Position: 0 },
+      { Name: "rms.meter", Type: "Float", Value: -18, String: "-18.0dB" },
       { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "OK" },
     ]);
 
@@ -77,6 +78,7 @@ export class MockQsysCore {
       { Name: "temperature", Type: "Float", Value: 42, String: "42°C" },
       { Name: "ch1.mute", Type: "Boolean", Value: 0, String: "unmuted" },
       { Name: "ch1.clip", Type: "Boolean", Value: 0, String: "false" },
+      { Name: "ch1.meter", Type: "Float", Value: withIssues ? -100 : -16, String: withIssues ? "-100.0dB" : "-16.0dB" },
     ]);
 
     // 3. NV-32-H Video Endpoint (Missing if withIssues)
@@ -90,9 +92,10 @@ export class MockQsysCore {
       { Name: "hdmi.in.1.active", Type: "Boolean", Value: withIssues ? 0 : 1, String: withIssues ? "false" : "true" },
     ]);
 
-    // 4. Third-party Display Plugin (healthy)
+    // 4. Third-party Display Plugin (healthy, supports Reconnect trigger)
     this.addComponent("Display_Sony_BRAVIA", "plugin_sony_bravia", [
       { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "Connected" },
+      { Name: "Reconnect", Type: "Trigger", Value: 0, String: "" },
       { Name: "Power", Type: "Boolean", Value: 1, String: "true" },
       { Name: "Input", Type: "Text", Value: 0, String: "HDMI 1" },
     ]);
@@ -145,6 +148,12 @@ export class MockQsysCore {
       ctrl.Value = value;
       if (controlName === "standby") {
         ctrl.String = value ? "standby" : "active";
+        // Simulate amp output meter waking up when standby turns off
+        const meter = comp.controls.get("ch1.meter");
+        if (meter) {
+          meter.Value = value ? -100 : -16;
+          meter.String = value ? "-100.0dB" : "-16.0dB";
+        }
       } else if (controlName.includes("mute")) {
         ctrl.String = value ? "muted" : "unmuted";
       } else if (controlName === "status") {
@@ -154,6 +163,24 @@ export class MockQsysCore {
       }
     } else {
       ctrl.String = value;
+    }
+
+    // Reactive simulation: pulsing Reconnect on a faulted plugin recovers it to OK
+    if (/^reconnect$/i.test(controlName) && (value === 1 || value === true)) {
+      const statusCtrl = comp.controls.get("status");
+      if (statusCtrl && statusCtrl.Value !== QsysStatusCode.OK) {
+        statusCtrl.Value = QsysStatusCode.OK;
+        statusCtrl.String = "Connected";
+      }
+    }
+
+    // Reactive simulation: attenuating a clipping gain below 10 dB clears the clip LED
+    if (/(^|[._-])gain$/i.test(controlName) && typeof value === "number" && value <= 10) {
+      const clipCtrl = comp.controls.get("clip");
+      if (clipCtrl && clipCtrl.Value === 1) {
+        clipCtrl.Value = 0;
+        clipCtrl.String = "false";
+      }
     }
 
     for (const cg of this.changeGroups.values()) {

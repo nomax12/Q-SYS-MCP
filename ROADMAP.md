@@ -82,10 +82,10 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 ### Phase 3 — Live Dynamic Device Host, Signal Diagnostics & Safety Rollback
 - [ ] **Companion "Dynamic Device Host" `.qplug` on Core**
   - A single reusable Lua plugin dropped into a Q-SYS design once that exposes a control/JSON bridge, allowing the MCP server to dynamically register, configure, poll, and control new IP/serial devices *at runtime* without reopening Q-SYS Designer.
-- [ ] **Pre-Fix Checkpoint & Rollback**
-  - Automatically capture affected component control values (or trigger a snapshot save) before an agent executes remediation actions, with a `qsys_rollback_last_action` tool.
-- [ ] **Audio Signal-Path & Gain-Staging Auditor**
-  - Sample input/output meters via ChangeGroups to automatically diagnose "no audio in Room X" (trace where signal stops: muted mic, closed matrix crosspoint, amp in standby/protect, or zeroed gain).
+- [x] **Self-Healing Engine, Room Readiness & Rollback** *(Implemented)*
+  - `qsys_self_heal` (dry-run preview + live execution with verification), `qsys_room_readiness_check` (pre-meeting/daily sweep + optional snapshot recall), and `qsys_rollback` (1-click rollback by `batchId`, `auditId`, or last N writes).
+- [x] **Audio Signal-Path & Metering Diagnostics** *(Implemented)*
+  - `qsys_trace_signal_path` samples meters, gain, mute, standby, and status via temporary ChangeGroups to pinpoint exactly where audio drops.
 - [ ] **PARAPI (PA / Paging Remote API)**
   - Support `PA.PageSubmit`, `PA.ZoneStatusConfigure`, and zone/tag/priority inspection for paging systems.
 
