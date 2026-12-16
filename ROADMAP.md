@@ -66,14 +66,14 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 ---
 
 ### Phase 2 — Core Manager REST API & LAN Discovery
-- [ ] **Core Manager HTTPS Client (`/api/v0/cores/self/...`)**
+- [x] **Core Manager HTTPS Client (`/api/v0/cores/self/...`)** *(Implemented)*
   - Bearer token authentication (`POST /api/v0/logon`) with auto-refresh and self-signed TLS cert handling.
   - Core identification LED toggle (`id_mode`) to physically locate a Core in a rack.
-  - Network interface inspection & configuration (LAN A/B IP, subnet, gateway, DHCP/static, DNS, hostname).
-  - Media Resources & Media Playlists CRUD (`/media` upload, folder management, playlist editing).
-- [ ] **QDP (Q-SYS Discovery Protocol) Multicast Scanner**
-  - Listen for UDP multicast QDP packets on the local LAN to discover Cores and Q-SYS peripherals (NV-32-H, CX-Q amps, TSC touchscreens, I/O frames) even before they are assigned to a design.
-  - Flag firmware mismatches, IP subnet conflicts, and "Missing" inventory items whose physical device has a different name/IP on the wire.
+  - Network interface inspection (LAN A/B IP, subnet, gateway, DHCP/static, DNS, hostname).
+  - Media Resources & Media Playlists CRUD (`/media` listing, folder creation, deletion, and playlist management).
+- [x] **QDP (Q-SYS Discovery Protocol) Multicast Scanner** *(Implemented)*
+  - Listens for UDP multicast QDP packets (`224.0.23.175:2467`) on the local LAN to discover Cores and Q-SYS peripherals before they are assigned to a design.
+  - Cross-references QDP beacons against `Missing` inventory items to flag hostname typos, IP/subnet conflicts, and powered-off hardware.
 - [ ] **Core Event Log Ingestion & Correlation**
   - Pull Core event logs and correlate intermittent faults (e.g., PoE brownouts on NV-32-H, PTPv2 clock master changes, Dante/AES67 dropouts).
 

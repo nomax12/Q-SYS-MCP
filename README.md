@@ -70,6 +70,7 @@ npm run mock-core
 | **Monitoring & Status** | `qsys_status`, `qsys_list_components`, `qsys_get_component_controls`, `qsys_get_component`, `qsys_get_control`, `qsys_get_system_health` |
 | **Diagnostics & Remediation** | `qsys_diagnose_system`, `qsys_set_control`, `qsys_set_component`, `qsys_load_snapshot`, `qsys_save_snapshot`, `qsys_get_audit_log` |
 | **Self-Healing & Readiness** | `qsys_self_heal`, `qsys_rollback`, `qsys_trace_signal_path`, `qsys_room_readiness_check` |
+| **Core Manager & LAN Discovery** | `qsys_core_info`, `qsys_set_id_mode`, `qsys_get_network_config`, `qsys_list_media`, `qsys_manage_media`, `qsys_manage_playlists`, `qsys_discover_lan_devices` |
 | **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
 | **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
 
