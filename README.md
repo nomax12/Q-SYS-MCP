@@ -1,0 +1,78 @@
+# Q-SYS MCP Server (`q-sys-mcp`)
+
+A Model Context Protocol (MCP) server for **Q-SYS Core** processors that enables AI agents to:
+- **Monitor** Core engine status and every device/component across one or multiple Q-SYS Cores
+- **Diagnose & Resolve Issues** automatically using Q-SYS-aware health heuristics, safe control writes, snapshots, and write audit trails
+- **Add & Configure Third-Party Devices from Documentation** by generating and validating ready-to-install Q-SYS **`.qplug` Lua plugins** (TCP, UDP, HTTP/REST, Serial/RS-232)
+
+See [`ROADMAP.md`](./ROADMAP.md) for the full architecture and upcoming phases (Core Manager REST API, QDP LAN discovery, Companion Dynamic Device Host, PARAPI, and Reflect).
+
+---
+
+## Quick Start
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+### 1. Prepare Your Q-SYS Design (One-Time Setup)
+In **Q-SYS Designer**:
+1. Give any component you want the agent to monitor/control a **Code Name**.
+2. Set its **Script Access** property to **`External`** or **`All`**.
+3. Ensure **External Control Protocol (QRC)** is enabled on port `1710` in Core Manager → Network → Services.
+
+### 2. Connect via `stdio` (Claude Desktop / Cursor / Antigravity)
+
+```json
+{
+  "mcpServers": {
+    "q-sys": {
+      "command": "node",
+      "args": ["/path/to/Q-SYS-MCP/dist/index.js"],
+      "env": {
+        "QSYS_HOST": "192.168.1.50",
+        "QSYS_PORT": "1710",
+        "QSYS_USERNAME": "",
+        "QSYS_PASSWORD": "",
+        "QSYS_MAX_GAIN_DB": "10"
+      }
+    }
+  }
+}
+```
+
+For **multiple Cores**, copy `cores.example.json` to `cores.json` and set `QSYS_CORES_CONFIG=/path/to/cores.json` (or call `qsys_connect` dynamically at runtime).
+
+### 3. Or Run over Streamable HTTP (LAN / Docker / Remote Agents)
+
+```bash
+npm run start:http
+# Listening on http://127.0.0.1:3171/mcp (and GET /health)
+# Customize with --host 0.0.0.0 --port 3171
+```
+
+### 4. Test Offline with the Built-In Mock Core
+
+```bash
+npm run mock-core
+# Starts a simulated Core 110f on 127.0.0.1:1710 with realistic AV devices & faults
+```
+
+---
+
+## Available MCP Tools
+
+| Category | Tools |
+|---|---|
+| **Fleet & Connection** | `qsys_connect`, `qsys_disconnect`, `qsys_list_cores` |
+| **Monitoring & Status** | `qsys_status`, `qsys_list_components`, `qsys_get_component_controls`, `qsys_get_component`, `qsys_get_control`, `qsys_get_system_health` |
+| **Diagnostics & Remediation** | `qsys_diagnose_system`, `qsys_set_control`, `qsys_set_component`, `qsys_load_snapshot`, `qsys_save_snapshot`, `qsys_get_audit_log` |
+| **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
+| **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
+
+### Prompts & Resources
+- Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
+- Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
+- Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.

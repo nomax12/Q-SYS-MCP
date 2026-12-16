@@ -1,0 +1,21 @@
+{
+  "cores": [
+    {
+      "id": "main-core",
+      "host": "192.168.1.50",
+      "port": 1710,
+      "username": "",
+      "password": "",
+      "autoConnect": true,
+      "readOnly": false,
+      "maxGainDb": 10
+    },
+    {
+      "id": "emulator",
+      "host": "127.0.0.1",
+      "port": 1710,
+      "autoConnect": false,
+      "readOnly": false
+    }
+  ]
+}

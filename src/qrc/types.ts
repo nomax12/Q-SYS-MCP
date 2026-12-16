@@ -1,0 +1,147 @@
+/**
+ * Q-SYS Remote Control Protocol (QRC) JSON-RPC 2.0 types.
+ * Reference: Q-SYS Help -> External Control APIs -> QRC Commands.
+ */
+
+export enum QsysStatusCode {
+  OK = 0,
+  Compromised = 1,
+  Fault = 2,
+  NotPresent = 3,
+  Missing = 4,
+  Initializing = 5,
+}
+
+export const QSYS_STATUS_LABELS: Record<number, string> = {
+  [QsysStatusCode.OK]: "OK",
+  [QsysStatusCode.Compromised]: "Compromised",
+  [QsysStatusCode.Fault]: "Fault",
+  [QsysStatusCode.NotPresent]: "Not Present",
+  [QsysStatusCode.Missing]: "Missing",
+  [QsysStatusCode.Initializing]: "Initializing",
+};
+
+export interface QrcEngineStatus {
+  Platform: string;
+  State: "Idle" | "Active" | "Standby" | string;
+  DesignName: string;
+  DesignCode: string;
+  IsRedundant: boolean;
+  IsEmulator: boolean;
+  Status: {
+    Code: number;
+    String: string;
+  };
+}
+
+export interface QrcComponentProperty {
+  Name: string;
+  Value: string;
+  PrettyName?: string;
+}
+
+export interface QrcComponentInfo {
+  Name: string;
+  Type: string;
+  Properties: QrcComponentProperty[];
+}
+
+export interface QrcControlInfo {
+  Name: string;
+  Type?: string;
+  Direction?: string;
+  Value?: number;
+  String?: string;
+  Position?: number;
+  ValueMin?: number;
+  ValueMax?: number;
+  StringMin?: string;
+  StringMax?: string;
+  Choices?: string[];
+}
+
+export interface QrcComponentControlsResult {
+  Name: string;
+  Controls: QrcControlInfo[];
+}
+
+export interface QrcControlValue {
+  Name: string;
+  Value?: number;
+  String?: string;
+  Position?: number;
+}
+
+export interface QrcComponentGetResult {
+  Name: string;
+  Controls: QrcControlValue[];
+}
+
+export interface QrcComponentSetControl {
+  Name: string;
+  Value?: number | string | boolean;
+  Position?: number;
+  Ramp?: number;
+}
+
+export interface QrcChangeGroupChange {
+  Component?: string;
+  Name: string;
+  String?: string;
+  Value?: number;
+  Position?: number;
+  Choices?: string[];
+}
+
+export interface QrcChangeGroupPollResult {
+  Id: string;
+  Changes: QrcChangeGroupChange[];
+}
+
+export interface QrcJsonRpcRequest {
+  jsonrpc: "2.0";
+  id: number;
+  method: string;
+  params: unknown;
+}
+
+export interface QrcJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+export interface QrcJsonRpcResponse {
+  jsonrpc: "2.0";
+  id?: number;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: QrcJsonRpcError;
+}
+
+export interface CoreConfig {
+  id: string;
+  host: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  autoConnect?: boolean;
+  readOnly?: boolean;
+  /** Optional safety ceiling for gain controls in dB (prevents accidental loud blasts). */
+  maxGainDb?: number;
+}
+
+export interface StatusHistoryEntry {
+  timestamp: string;
+  status: QrcEngineStatus;
+}
+
+export interface WriteAuditEntry {
+  timestamp: string;
+  coreId: string;
+  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot";
+  target: string;
+  previousValue?: unknown;
+  newValue: unknown;
+}

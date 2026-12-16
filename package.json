@@ -1,0 +1,44 @@
+{
+  "name": "q-sys-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for monitoring, diagnosing, controlling, and building .qplug device plugins for Q-SYS Core processors.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "q-sys-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "start:http": "node dist/index.js --http",
+    "mock-core": "tsx src/mock/cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "q-sys",
+    "qsc",
+    "qrc",
+    "mcp",
+    "model-context-protocol",
+    "av",
+    "dsp",
+    "qplug"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
