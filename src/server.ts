@@ -12,18 +12,29 @@ import { AlertWebhookManager } from "./alerts/webhookMonitor.js";
 export const SERVER_NAME = "q-sys-mcp";
 export const SERVER_VERSION = "0.1.0";
 
+export interface QsysMcpServerOptions {
+  rooms?: RoomRegistry;
+  alerts?: AlertWebhookManager;
+}
+
 /**
  * Creates a configured McpServer instance wired to the provided CoreManager.
  */
-export function createQsysMcpServer(manager: CoreManager): McpServer {
+export function createQsysMcpServer(
+  manager: CoreManager,
+  options: QsysMcpServerOptions = {}
+): McpServer {
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
   });
 
-  const rooms = new RoomRegistry();
-  rooms.loadFromEnvironment();
-  const alerts = new AlertWebhookManager();
+  const rooms = options.rooms ?? new RoomRegistry();
+  if (!options.rooms) {
+    rooms.loadFromEnvironment();
+  }
+  const alerts = options.alerts ?? new AlertWebhookManager();
+  alerts.bindManager(manager);
 
   registerCoreTools(server, manager);
   registerManagementAndDiscoveryTools(server, manager);

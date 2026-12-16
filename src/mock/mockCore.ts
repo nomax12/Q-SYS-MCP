@@ -598,6 +598,79 @@ export class MockQsysCore {
           return reply(true);
         }
 
+        case "PA.GetConfig":
+          return reply({
+            Priorities: [
+              { Priority: 1, Name: "Emergency" },
+              { Priority: 2, Name: "Live Critical" },
+              { Priority: 3, Name: "Announcement" },
+              { Priority: 4, Name: "BGM" },
+            ],
+            Tags: ["Public", "AllCall", "Patio"],
+            Zones: [
+              { Zone: 1, Name: "Lobby" },
+              { Zone: 2, Name: "Patio" },
+              { Zone: 3, Name: "Boardroom" },
+            ],
+          });
+
+        case "PA.PageSubmit": {
+          const p = req.params as {
+            Mode?: string;
+            Station?: number;
+            Message?: string;
+            Zones?: Array<number | string>;
+            ZoneTags?: string[];
+            Priority?: number;
+            Start?: boolean;
+          };
+          const mode = p.Mode ?? "message";
+          if ((!p.Zones || p.Zones.length === 0) && (!p.ZoneTags || p.ZoneTags.length === 0)) {
+            return fail(1, "Bad Parameters: Zones or ZoneTags required");
+          }
+          if (mode === "message" && (!p.Message || !p.Message.trim())) {
+            return fail(1, "Bad Parameters: Message required for Mode=message");
+          }
+          if (mode !== "message" && (typeof p.Station !== "number" || p.Station < 1)) {
+            return fail(1, `Bad Parameters: Station required for Mode=${mode}`);
+          }
+          const pageId = this.nextPageId++;
+          this.activePages.set(pageId, {
+            mode,
+            started: p.Start !== false,
+            priority: p.Priority ?? 3,
+          });
+          return reply({ PageID: pageId, CommandID: pageId + 1000 });
+        }
+
+        case "PA.PageStart": {
+          const p = req.params as { PageID: number };
+          const page = this.activePages.get(p.PageID);
+          if (!page) return fail(3, `PageID ${p.PageID} not found`);
+          page.started = true;
+          return reply(true);
+        }
+
+        case "PA.PageStop": {
+          const p = req.params as { PageID: number };
+          const page = this.activePages.get(p.PageID);
+          if (!page) return fail(3, `PageID ${p.PageID} not found`);
+          page.started = false;
+          return reply(true);
+        }
+
+        case "PA.PageCancel": {
+          const p = req.params as { PageID: number };
+          if (!this.activePages.has(p.PageID)) return fail(3, `PageID ${p.PageID} not found`);
+          this.activePages.delete(p.PageID);
+          return reply(true);
+        }
+
+        case "PA.ZoneStatusConfigure": {
+          const p = req.params as { Enabled: boolean };
+          return reply({ Enabled: Boolean(p.Enabled) });
+        }
+
         default:
           return fail(-32601, `Method not found: ${req.method}`);
       }
@@ -605,6 +678,9 @@ export class MockQsysCore {
       return fail(3, (err as Error).message);
     }
   }
+
+  private nextPageId = 101;
+  private activePages = new Map<number, { mode: string; started: boolean; priority: number }>();
 
   private getOrCreateCg(id: string): MockChangeGroup {
     let cg = this.changeGroups.get(id);

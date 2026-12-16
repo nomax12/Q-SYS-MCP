@@ -23,6 +23,7 @@ export interface RoomAlias {
  */
 export class RoomRegistry {
   private rooms = new Map<string, RoomAlias>();
+  private batchSeq = 1;
 
   loadFromEnvironment(): void {
     const configPath = process.env.QSYS_ROOMS_CONFIG;
@@ -75,51 +76,91 @@ export class RoomRegistry {
       recallReadySnapshot?: boolean;
       ramp?: number;
     }
-  ): Promise<{ room: string; coreId: string; applied: Array<{ target: string; value: unknown }> }> {
+  ): Promise<{
+    room: string;
+    coreId: string;
+    batchId: string;
+    applied: Array<{ target: string; value: unknown }>;
+  }> {
     const alias = this.resolve(options.room);
     const core = manager.resolveCore(alias.coreId);
+    const batchId = `room-batch-${String(this.batchSeq++).padStart(4, "0")}`;
     const applied: Array<{ target: string; value: unknown }> = [];
+
+    const writeAndAuditComponent = async (
+      component: string,
+      control: string,
+      value: number | string | boolean,
+      displayValue: unknown,
+      ramp?: number
+    ) => {
+      manager.assertWritable(core, `${component}.${control}`, value);
+
+      let previousValue: unknown;
+      try {
+        previousValue = await core.client.getComponentValues(component, [control]);
+      } catch {
+        // Best-effort previous state capture for rollback/audit
+      }
+
+      await core.client.setComponentValues(component, [
+        { Name: control, Value: value, ...(ramp !== undefined ? { Ramp: ramp } : {}) },
+      ]);
+
+      manager.recordAudit({
+        coreId: core.config.id,
+        batchId,
+        action: "set_component",
+        target: component,
+        previousValue,
+        newValue: [{ name: control, value, ...(ramp !== undefined ? { ramp } : {}) }],
+      });
+
+      applied.push({ target: `${component}.${control}`, value: displayValue });
+    };
 
     if (options.volumeDb !== undefined) {
       if (!alias.volumeComponent || !alias.volumeControl) {
         throw new Error(`Room "${alias.name}" has no volumeComponent/volumeControl configured.`);
       }
-      manager.assertWritable(core, `${alias.volumeComponent}.${alias.volumeControl}`, options.volumeDb);
-      await core.client.setComponentValues(alias.volumeComponent, [
-        { Name: alias.volumeControl, Value: options.volumeDb, ...(options.ramp !== undefined ? { Ramp: options.ramp } : {}) },
-      ]);
-      applied.push({ target: `${alias.volumeComponent}.${alias.volumeControl}`, value: options.volumeDb });
+      await writeAndAuditComponent(
+        alias.volumeComponent,
+        alias.volumeControl,
+        options.volumeDb,
+        options.volumeDb,
+        options.ramp
+      );
     }
 
     if (options.mute !== undefined) {
       const comp = alias.muteComponent ?? alias.volumeComponent;
       const ctrl = alias.muteControl ?? "mute";
       if (!comp) throw new Error(`Room "${alias.name}" has no muteComponent configured.`);
-      manager.assertWritable(core, `${comp}.${ctrl}`, options.mute ? 1 : 0);
-      await core.client.setComponentValues(comp, [{ Name: ctrl, Value: options.mute ? 1 : 0 }]);
-      applied.push({ target: `${comp}.${ctrl}`, value: options.mute });
+      await writeAndAuditComponent(comp, ctrl, options.mute ? 1 : 0, options.mute);
     }
 
     if (options.power !== undefined) {
       if (!alias.powerComponent || !alias.powerControl) {
         throw new Error(`Room "${alias.name}" has no powerComponent/powerControl configured.`);
       }
-      manager.assertWritable(core, `${alias.powerComponent}.${alias.powerControl}`, options.power ? 1 : 0);
-      await core.client.setComponentValues(alias.powerComponent, [
-        { Name: alias.powerControl, Value: options.power ? 1 : 0 },
-      ]);
-      applied.push({ target: `${alias.powerComponent}.${alias.powerControl}`, value: options.power });
+      await writeAndAuditComponent(
+        alias.powerComponent,
+        alias.powerControl,
+        options.power ? 1 : 0,
+        options.power
+      );
     }
 
     if (options.source !== undefined) {
       if (!alias.sourceComponent || !alias.sourceControl) {
         throw new Error(`Room "${alias.name}" has no sourceComponent/sourceControl configured.`);
       }
-      manager.assertWritable(core, `${alias.sourceComponent}.${alias.sourceControl}`, options.source);
-      await core.client.setComponentValues(alias.sourceComponent, [
-        { Name: alias.sourceControl, Value: options.source },
-      ]);
-      applied.push({ target: `${alias.sourceComponent}.${alias.sourceControl}`, value: options.source });
+      await writeAndAuditComponent(
+        alias.sourceComponent,
+        alias.sourceControl,
+        options.source,
+        options.source
+      );
     }
 
     if (options.recallReadySnapshot) {
@@ -128,12 +169,19 @@ export class RoomRegistry {
       }
       manager.assertWritable(core, `Snapshot:${alias.snapshotController}#${alias.readySnapshotBank}`);
       await core.client.loadSnapshot(alias.snapshotController, alias.readySnapshotBank, options.ramp);
+      manager.recordAudit({
+        coreId: core.config.id,
+        batchId,
+        action: "load_snapshot",
+        target: `${alias.snapshotController}[${alias.readySnapshotBank}]`,
+        newValue: { bank: alias.readySnapshotBank, ramp: options.ramp },
+      });
       applied.push({
         target: `Snapshot:${alias.snapshotController}[${alias.readySnapshotBank}]`,
         value: "recalled",
       });
     }
 
-    return { room: alias.name, coreId: core.config.id, applied };
+    return { room: alias.name, coreId: core.config.id, batchId, applied };
   }
 }
