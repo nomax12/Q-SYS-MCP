@@ -1,0 +1,20 @@
+{
+  "rooms": [
+    {
+      "name": "Boardroom",
+      "aliases": ["Conference Room A", "Main Conference"],
+      "coreId": "main-core",
+      "volumeComponent": "Main_Gain",
+      "volumeControl": "gain",
+      "muteComponent": "Main_Gain",
+      "muteControl": "mute",
+      "powerComponent": "Display_Sony_BRAVIA",
+      "powerControl": "Power",
+      "sourceComponent": "Display_Sony_BRAVIA",
+      "sourceControl": "Input",
+      "snapshotController": "Room_Snapshots",
+      "readySnapshotBank": 1,
+      "monitoredComponents": ["Main_Gain", "Amp_CXQ_4K4", "NV32H_Table", "Display_Sony_BRAVIA"]
+    }
+  ]
+}
