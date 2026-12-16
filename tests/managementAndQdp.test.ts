@@ -1,9 +1,12 @@
 import http from "node:http";
 import dgram from "node:dgram";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CoreManagerApiClient } from "../src/management/coreManagerApi.js";
 import { resolveApiClient } from "../src/tools/managementTools.js";
 import { CoreManager } from "../src/qrc/manager.js";
+import { createQsysMcpServer } from "../src/server.js";
 import {
   parseQdpPacket,
   reconcileQdpWithMissingComponents,
@@ -294,6 +297,89 @@ describe("Core Manager REST API Client (/api/v0)", () => {
     expect(ctx.auditCoreId).toBe("ro-core");
     ctx.api.destroy();
   });
+
+  it("refuses root deletion in deleteMedia and validates folderName backslashes/null bytes", async () => {
+    const api = new CoreManagerApiClient({ host: "127.0.0.1", port, scheme: "http" });
+    await expect(api.deleteMedia("")).rejects.toThrow(/root \/media/i);
+    await expect(api.deleteMedia("/")).rejects.toThrow(/root \/media/i);
+    await expect(api.deleteMedia("///")).rejects.toThrow(/root \/media/i);
+    await expect(api.createMediaFolder("/", "bad\\dir")).rejects.toThrow(/Invalid folderName/i);
+    await expect(api.createMediaFolder("/", "bad\0dir")).rejects.toThrow(/Invalid folderName/i);
+    api.destroy();
+  });
+
+  it("keys clientCache by password hash and enforces readOnly across multiple Cores sharing a host", async () => {
+    const manager = new CoreManager();
+    await manager.registerCore({
+      id: "rw-tunnel",
+      host: "192.168.1.50",
+      port: 1710,
+      autoConnect: false,
+      readOnly: false,
+    });
+    await manager.registerCore({
+      id: "ro-tunnel",
+      host: "192.168.1.50",
+      port: 1711,
+      autoConnect: false,
+      readOnly: true,
+    });
+
+    const cache = new Map<string, CoreManagerApiClient>();
+    expect(() =>
+      resolveApiClient(manager, cache, { host: "192.168.1.50" }, true)
+    ).toThrow(/read-only mode/i);
+
+    const ctx1 = resolveApiClient(
+      manager,
+      cache,
+      { host: "127.0.0.1", port, scheme: "https", username: "admin", password: "wrong" },
+      false
+    );
+    const ctx2 = resolveApiClient(
+      manager,
+      cache,
+      { host: "127.0.0.1", port, scheme: "https", username: "admin", password: "secret" },
+      false
+    );
+    expect(ctx1.api).not.toBe(ctx2.api);
+    ctx1.api.destroy();
+    ctx2.api.destroy();
+  });
+
+  it("requires name or mediaPaths for qsys_manage_playlists update action", async () => {
+    const manager = new CoreManager();
+    await manager.registerCore({
+      id: "lab-core",
+      host: "127.0.0.1",
+      autoConnect: false,
+      readOnly: false,
+    });
+
+    const mcpServer = createQsysMcpServer(manager);
+    const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(serverTransport), mcpClient.connect(clientTransport)]);
+
+    try {
+      const res = await mcpClient.callTool({
+        name: "qsys_manage_playlists",
+        arguments: {
+          coreId: "lab-core",
+          port,
+          scheme: "http",
+          action: "update",
+          playlistId: "pl-1",
+        },
+      });
+      expect(res.isError).toBe(true);
+      const text = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+      expect(text).toMatch(/At least one of `name` or `mediaPaths` is required/i);
+    } finally {
+      await mcpClient.close();
+      await mcpServer.close();
+    }
+  });
 });
 
 describe("QDP Discovery Protocol Parser, UDP Scanner & Reconciler", () => {
@@ -323,6 +409,14 @@ describe("QDP Discovery Protocol Parser, UDP Scanner & Reconciler", () => {
     expect(recon[0]?.matchedDevice?.name).toBe("NV32H-Table");
     // Must NOT falsely match Mystery-Box with type "-"
     expect(recon[1]?.matchType).toBe("not_seen_on_qdp");
+  });
+
+  it("handles repeated sibling tags around nested blocks without losing top-level fields", () => {
+    const xmlSiblingWrap = `<QDP><ip>192.168.1.50</ip><interface><name>eth0</name></interface><name>Core-110f</name><type>Core 110f</type><ip>10.0.0.50</ip></QDP>`;
+    const parsed = parseQdpPacket(xmlSiblingWrap, { address: "192.168.1.50", port: 2467 });
+    expect(parsed?.name).toBe("Core-110f");
+    expect(parsed?.lanAIp).toBe("192.168.1.50");
+    expect(parsed?.isCore).toBe(true);
   });
 
   it("receives and deduplicates live UDP QDP packets", async () => {

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { CoreManager } from "../qrc/manager.js";
@@ -67,16 +68,20 @@ export function resolveApiClient(
   let auditCoreId: string;
 
   if (args.host) {
-    // Check if the supplied host belongs to any registered Core so readOnly cannot be bypassed
-    const matchingCore = manager
+    // Check all registered Cores matching the supplied host so readOnly cannot be bypassed
+    // even when multiple Cores share the same host (e.g. tunnels/emulators on different ports).
+    const normHost = args.host.trim().toLowerCase();
+    const matchingCores = manager
       .listCores()
-      .find((c) => c.host.toLowerCase() === args.host!.trim().toLowerCase());
+      .filter((c) => c.host.trim().toLowerCase() === normHost);
 
-    if (matchingCore) {
-      const managed = manager.resolveCore(matchingCore.id);
+    if (matchingCores.length > 0) {
       if (requireWritable) {
-        manager.assertWritable(managed, "CoreManagerAPI");
+        for (const mc of matchingCores) {
+          manager.assertWritable(manager.resolveCore(mc.id), "CoreManagerAPI");
+        }
       }
+      const managed = manager.resolveCore(matchingCores[0]!.id);
       targetHost = managed.config.host;
       username = username ?? managed.config.username;
       password = password ?? managed.config.password;
@@ -106,7 +111,8 @@ export function resolveApiClient(
   }
 
   const effectivePort = args.port ?? (scheme === "https" ? 443 : 80);
-  const cacheKey = `${scheme}://${targetHost}:${effectivePort}|${username ?? ""}|${String(rejectUnauthorized ?? "")}|${caCertPath ?? ""}`;
+  const pwHash = crypto.createHash("sha256").update(password ?? "").digest("hex");
+  const cacheKey = `${scheme}://${targetHost}:${effectivePort}|${username ?? ""}|${pwHash}|${String(rejectUnauthorized ?? "")}|${caCertPath ?? ""}`;
 
   let api = clientCache.get(cacheKey);
   if (!api) {
@@ -311,6 +317,14 @@ export function registerManagementAndDiscoveryTools(
           }
           case "update": {
             if (!args.playlistId) throw new Error("playlistId is required for action='update'.");
+            if (args.name === undefined && args.mediaPaths === undefined) {
+              throw new Error(
+                "At least one of `name` or `mediaPaths` is required for action='update'."
+              );
+            }
+            if (args.name !== undefined && !args.name.trim()) {
+              throw new Error("Playlist `name` cannot be empty.");
+            }
             let previousValue: unknown;
             try {
               previousValue = await api.getPlaylist(args.playlistId);
@@ -318,8 +332,10 @@ export function registerManagementAndDiscoveryTools(
               // Best-effort capture
             }
             const payload = {
-              ...(args.name ? { name: args.name } : {}),
-              ...(args.mediaPaths ? { media: args.mediaPaths.map((p) => ({ path: p })) } : {}),
+              ...(args.name !== undefined ? { name: args.name.trim() } : {}),
+              ...(args.mediaPaths !== undefined
+                ? { media: args.mediaPaths.map((p) => ({ path: p })) }
+                : {}),
             };
             const updated = await api.updatePlaylist(args.playlistId, payload);
             manager.recordAudit({

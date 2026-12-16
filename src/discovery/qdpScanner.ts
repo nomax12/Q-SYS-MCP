@@ -43,41 +43,94 @@ export interface QdpReconciliationItem {
 
 function extractXmlFields(xml: string): Record<string, string> {
   const fields: Record<string, string> = {};
+  const stack: Array<{ name: string; textParts: string[]; hasChild: boolean }> = [];
+  const leafEntries: Array<{ key: string; val: string; depth: number }> = [];
+  const attrEntries: Array<{ key: string; val: string; depth: number }> = [];
 
-  // Strip the outer root wrapper (e.g. <QDP ...>...</QDP>) and parse direct leaf tags first
-  // so nested child blocks containing a <name> tag cannot shadow the top-level device name.
-  const innerMatch = xml.match(/<([A-Za-z0-9_:-]+)\b[^>]*>([\s\S]*)<\/\1>/);
-  const innerBody = innerMatch ? innerMatch[2]! : xml;
+  const tokenRegex =
+    /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<\s*(\/?)\s*([A-Za-z0-9_:-]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)\s*>|([^<]+)/g;
+  const attrRegex = /\b([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
-  // Remove nested complex blocks (<foo>...<bar>...</bar>...</foo>) to isolate top-level leaf tags
-  const topLevelOnly = innerBody.replace(/<([A-Za-z0-9_:-]+)\b[^>]*>(?:[\s\S]*?<[A-Za-z0-9_:-]+[\s\S]*?)<\/\1>/g, " ");
-
-  const tagRegex = /<([A-Za-z0-9_:-]+)>([^<]*)<\/\1>/g;
   let m: RegExpExecArray | null;
-  while ((m = tagRegex.exec(topLevelOnly)) !== null) {
-    const key = m[1]!.toLowerCase();
-    const val = m[2]!.trim();
-    if (val.length > 0 && !(key in fields)) {
-      fields[key] = val;
+  while ((m = tokenRegex.exec(xml)) !== null) {
+    if (m[1] !== undefined) {
+      // CDATA section
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.textParts.push(m[1]);
+      }
+      continue;
+    }
+
+    if (m[6] !== undefined) {
+      // Text node
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.textParts.push(m[6]);
+      }
+      continue;
+    }
+
+    if (m[3] === undefined) {
+      // Comment or XML declaration
+      continue;
+    }
+
+    const isClosing = m[2] === "/";
+    const tagName = m[3];
+    const attrText = m[4] ?? "";
+    const isSelfClosing = m[5] === "/";
+
+    if (!isClosing) {
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.hasChild = true;
+      }
+      const depth = stack.length + 1;
+      attrRegex.lastIndex = 0;
+      let am: RegExpExecArray | null;
+      while ((am = attrRegex.exec(attrText)) !== null) {
+        const key = am[1]!.toLowerCase();
+        const val = (am[2] ?? am[3] ?? "").trim();
+        if (val.length > 0) {
+          attrEntries.push({ key, val, depth });
+        }
+      }
+      if (!isSelfClosing) {
+        stack.push({ name: tagName, textParts: [], hasChild: false });
+      }
+    } else {
+      const target = tagName.toLowerCase();
+      let idx = -1;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i]!.name.toLowerCase() === target) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx >= 0) {
+        const depth = idx + 1;
+        const frame = stack[idx]!;
+        stack.length = idx;
+        if (!frame.hasChild) {
+          const val = frame.textParts.join("").trim();
+          if (val.length > 0) {
+            leafEntries.push({ key: frame.name.toLowerCase(), val, depth });
+          }
+        }
+      }
     }
   }
 
-  // Fallback pass for any remaining leaf tags in nested blocks
-  while ((m = tagRegex.exec(xml)) !== null) {
-    const key = m[1]!.toLowerCase();
-    const val = m[2]!.trim();
-    if (val.length > 0 && !(key in fields)) {
-      fields[key] = val;
+  // Prefer shallower leaf tags (direct children under root) over deeper nested tags
+  leafEntries.sort((a, b) => a.depth - b.depth);
+  for (const entry of leafEntries) {
+    if (!(entry.key in fields)) {
+      fields[entry.key] = entry.val;
     }
   }
 
-  // Match XML attributes: key="value"
-  const attrRegex = /\b([A-Za-z0-9_:-]+)="([^"]*)"/g;
-  while ((m = attrRegex.exec(xml)) !== null) {
-    const key = m[1]!.toLowerCase();
-    const val = m[2]!.trim();
-    if (val.length > 0 && !(key in fields)) {
-      fields[key] = val;
+  attrEntries.sort((a, b) => a.depth - b.depth);
+  for (const attr of attrEntries) {
+    if (!(attr.key in fields)) {
+      fields[attr.key] = attr.val;
     }
   }
 

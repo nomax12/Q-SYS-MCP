@@ -385,7 +385,14 @@ export class CoreManagerApiClient {
   }
 
   async createMediaFolder(parentPath: string, folderName: string): Promise<unknown> {
-    if (!folderName || folderName.includes("/") || folderName === "." || folderName === "..") {
+    if (
+      !folderName ||
+      folderName.includes("/") ||
+      folderName.includes("\\") ||
+      folderName.includes("\0") ||
+      folderName === "." ||
+      folderName === ".."
+    ) {
       throw new Error(`Invalid folderName "${folderName}".`);
     }
     return this.request("POST", this.encodeMediaPath(parentPath), {
@@ -394,7 +401,13 @@ export class CoreManagerApiClient {
   }
 
   async deleteMedia(mediaPath: string): Promise<void> {
-    await this.request("DELETE", this.encodeMediaPath(mediaPath));
+    const encoded = this.encodeMediaPath(mediaPath);
+    if (encoded === "/api/v0/cores/self/media") {
+      throw new Error(
+        `Refusing to delete root /media directory (invalid mediaPath "${mediaPath}").`
+      );
+    }
+    await this.request("DELETE", encoded);
   }
 
   // --- Documented Media Playlists ---
