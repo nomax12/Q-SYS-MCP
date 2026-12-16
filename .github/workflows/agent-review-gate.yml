@@ -1,0 +1,115 @@
+name: Agent Review Gate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  verify-agent-review:
+    name: Evaluate Agent Review Sign-Off
+    if: >-
+      github.event_name != 'issue_comment' ||
+      github.event.issue.pull_request != null
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check latest AGENT-REVIEW verdict for PR HEAD
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const prNumber =
+              context.payload.pull_request?.number ??
+              context.payload.issue?.number;
+
+            if (!prNumber) {
+              core.info('No pull request number found; skipping.');
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+
+            if (pr.state !== 'open' || pr.base.ref !== 'main') {
+              core.info(`PR #${prNumber} is ${pr.state} targeting ${pr.base.ref}; skipping.`);
+              return;
+            }
+
+            const headSha = pr.head.sha.toLowerCase();
+            const shortSha = headSha.slice(0, 7);
+
+            const issueComments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number: prNumber, per_page: 100 }
+            );
+
+            const reviews = await github.paginate(
+              github.rest.pulls.listReviews,
+              { owner, repo, pull_number: prNumber, per_page: 100 }
+            );
+
+            const entries = [
+              ...issueComments.map((c) => ({
+                body: c.body || '',
+                timestamp: c.updated_at || c.created_at || '',
+                url: c.html_url,
+              })),
+              ...reviews.map((r) => ({
+                body: r.body || '',
+                timestamp: r.submitted_at || '',
+                url: r.html_url,
+              })),
+            ].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+
+            const markerRegex =
+              /^\s*AGENT-REVIEW:\s*(APPROVED|CHANGES_REQUESTED)\s*\(([0-9a-fA-F]{7,40})\)\s*$/gim;
+
+            let latestVerdict = null;
+            let latestUrl = pr.html_url;
+
+            for (const entry of entries) {
+              for (const match of entry.body.matchAll(markerRegex)) {
+                const verdict = match[1].toUpperCase();
+                const sha = match[2].toLowerCase();
+                if (headSha.startsWith(sha)) {
+                  latestVerdict = verdict;
+                  latestUrl = entry.url || pr.html_url;
+                }
+              }
+            }
+
+            let state = 'failure';
+            let description = `Waiting for AGENT-REVIEW: APPROVED (${shortSha}) comment`;
+
+            if (latestVerdict === 'APPROVED') {
+              state = 'success';
+              description = `Approved by reviewing agent for ${shortSha}`;
+            } else if (latestVerdict === 'CHANGES_REQUESTED') {
+              state = 'failure';
+              description = `Changes requested by reviewing agent for ${shortSha}`;
+            }
+
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: pr.head.sha,
+              state,
+              context: 'Agent Review Gate',
+              description,
+              target_url: latestUrl,
+            });
+
+            core.info(`Set commit status "Agent Review Gate" to "${state}": ${description}`);
