@@ -72,11 +72,13 @@ npm run mock-core
 | **Self-Healing & Readiness** | `qsys_self_heal`, `qsys_rollback`, `qsys_trace_signal_path`, `qsys_room_readiness_check` |
 | **Core Manager & LAN Discovery** | `qsys_core_info`, `qsys_set_id_mode`, `qsys_get_network_config`, `qsys_list_media`, `qsys_manage_media`, `qsys_manage_playlists`, `qsys_discover_lan_devices` |
 | **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
+| **Guided Setup & Commissioning** | `qsys_generate_setup_guide`, `qsys_verify_skeleton`, `qsys_commission_skeleton` |
 | **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
 
 ### Prompts & Resources
 - Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
 - Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
+- Prompt **`guided_system_setup`** — Minimal-GUI Designer skeleton guide + automated verification & commissioning playbook.
 - Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.
 
 ### QDP LAN Discovery Deployment Notes
