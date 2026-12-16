@@ -26,6 +26,46 @@ When a user provides protocol documentation for a third-party AV device (display
    - OR if the Core already runs the companion \`MCP_Dynamic_Host\` plugin (generated via \`qsys_generate_dynamic_host_qplug\`), call \`qsys_dynamic_device_manage\` to add and control the device **live** without redeploying the \`.qsys\` design!
 `;
 
+export function safeWritePath(outputPath: string, expectedExt = ".qplug"): string {
+  const baseOutDir = path.resolve(process.env.QSYS_OUTPUT_DIR ?? process.cwd());
+  const resolved = path.resolve(baseOutDir, outputPath);
+  if (!resolved.startsWith(baseOutDir + path.sep)) {
+    throw new Error(
+      `Access denied: outputPath "${outputPath}" must reside inside output directory "${baseOutDir}".`
+    );
+  }
+  if (path.extname(resolved).toLowerCase() !== expectedExt) {
+    throw new Error(
+      `Invalid output file extension "${path.extname(resolved) || "(none)"}". Expected "${expectedExt}".`
+    );
+  }
+
+  const realBase = fs.existsSync(baseOutDir) ? fs.realpathSync(baseOutDir) : baseOutDir;
+  let probeDir = path.dirname(resolved);
+  while (probeDir.length >= baseOutDir.length && !fs.existsSync(probeDir)) {
+    const parent = path.dirname(probeDir);
+    if (parent === probeDir) break;
+    probeDir = parent;
+  }
+  if (fs.existsSync(probeDir)) {
+    const realProbe = fs.realpathSync(probeDir);
+    if (realProbe !== realBase && !realProbe.startsWith(realBase + path.sep)) {
+      throw new Error(
+        `Access denied: symlink target "${realProbe}" escapes output directory "${realBase}".`
+      );
+    }
+  }
+  if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) {
+    const realTarget = fs.realpathSync(resolved);
+    if (!realTarget.startsWith(realBase + path.sep)) {
+      throw new Error(
+        `Access denied: existing outputPath symlink escapes "${realBase}".`
+      );
+    }
+  }
+  return resolved;
+}
+
 export function registerPluginToolsAndResources(server: McpServer, manager: CoreManager): void {
   // --- .qplug Generator Tool ---
   server.tool(
@@ -71,7 +111,7 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
       outputPath: z
         .string()
         .optional()
-        .describe("Optional file path to save the generated .qplug file on disk."),
+        .describe("Optional .qplug file path inside QSYS_OUTPUT_DIR (defaults to cwd) to save the generated plugin."),
     },
     async (args) => {
       try {
@@ -81,7 +121,7 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
 
         let savedTo: string | undefined;
         if (outputPath) {
-          const resolved = path.resolve(outputPath);
+          const resolved = safeWritePath(outputPath, ".qplug");
           fs.mkdirSync(path.dirname(resolved), { recursive: true });
           fs.writeFileSync(resolved, generated.source, "utf8");
           savedTo = resolved;
@@ -227,14 +267,22 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
   // --- Live Device Protocol Tester ---
   server.tool(
     "qsys_test_device_protocol",
-    "Open a live TCP, UDP, or HTTP/HTTPS connection directly to a third-party AV device on the LAN, send documented commands, and test Lua responsePatterns against real hardware replies before deploying a .qplug.",
+    "WARNING: Sends live TCP, UDP, or HTTP/HTTPS commands directly to a third-party AV device on the LAN to test Lua responsePatterns against real hardware replies. Respects Core readOnly mode and QSYS_ALLOW_DEVICE_TESTS policy, and records every test in the audit log.",
     {
+      coreId: z
+        .string()
+        .optional()
+        .describe("Optional connected Core ID whose readOnly policy and audit log apply."),
       protocol: z.enum(["tcp", "udp", "http", "https"]).describe("Device transport protocol."),
       host: z.string().describe("Target device IP address or hostname."),
       port: z.number().int().min(1).max(65535).describe("Target device port."),
       lineEnding: z.enum(["\\r\\n", "\\r", "\\n", ""]).optional().describe("Line ending for TCP/UDP commands."),
       timeoutMs: z.number().int().min(200).max(15000).default(3000),
       headers: z.record(z.string()).optional().describe("Optional HTTP headers (e.g. Authorization)."),
+      reuseConnection: z
+        .boolean()
+        .optional()
+        .describe("Reuse a single persistent TCP socket across commands in this test batch."),
       commands: z
         .array(
           z.object({
@@ -250,7 +298,35 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
     },
     async (args) => {
       try {
-        const report = await testDeviceProtocol(args);
+        if (process.env.QSYS_ALLOW_DEVICE_TESTS === "false") {
+          throw new Error(
+            "Live device protocol tests are disabled (QSYS_ALLOW_DEVICE_TESTS=false)."
+          );
+        }
+        if (args.coreId) {
+          const core = manager.resolveCore(args.coreId);
+          manager.assertWritable(core, "qsys_test_device_protocol");
+        } else if (
+          process.env.QSYS_ALLOW_DEVICE_TESTS !== "true" &&
+          (process.env.QSYS_READ_ONLY === "true" ||
+            manager.listCores().some((c) => c.readOnly))
+        ) {
+          throw new Error(
+            "Refusing live device protocol test while Core is in read-only mode (set QSYS_ALLOW_DEVICE_TESTS=true to override)."
+          );
+        }
+
+        const { coreId, ...testOptions } = args;
+        const report = await testDeviceProtocol(testOptions);
+        manager.recordAudit({
+          coreId: coreId ?? "device_tester",
+          action: "protocol_test",
+          target: `${args.protocol}://${args.host}:${args.port}`,
+          newValue: {
+            reuseConnection: Boolean(args.reuseConnection),
+            commands: args.commands.map((c) => c.name),
+          },
+        });
         return {
           content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }],
         };
@@ -266,10 +342,13 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
   // --- Vendor Documentation Fetcher ---
   server.tool(
     "qsys_fetch_device_docs",
-    "Fetch third-party AV device protocol documentation from a URL (HTML cleaned to plain text) or local file path so an agent can extract commands and generate a .qplug.",
+    "Fetch third-party AV device protocol documentation from a URL (HTML cleaned to plain text, with SSRF protection) or a file inside QSYS_DOCS_DIR (defaults to ./docs) so an agent can extract commands and generate a .qplug.",
     {
       url: z.string().optional().describe("HTTP/HTTPS URL of the vendor API documentation."),
-      filePath: z.string().optional().describe("Local file path (.md, .txt, .json, .html) containing protocol docs."),
+      filePath: z
+        .string()
+        .optional()
+        .describe("Doc file path inside QSYS_DOCS_DIR (.md, .txt, .json, .html)."),
       maxChars: z.number().int().min(500).max(100000).default(30000),
     },
     async (args) => {
@@ -293,7 +372,10 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
     "Generate the reusable Q-SYS Companion 'Dynamic Device Host' .qplug plugin. Drop it into Q-SYS Designer once (Code Name = 'MCP_Dynamic_Host', Script Access = External/All) so q-sys-mcp can register and control new third-party IP devices live without redeploying the .qsys design.",
     {
       version: z.string().default("1.0.0.0"),
-      outputPath: z.string().optional().describe("Optional path to save QSYS_MCP_Dynamic_Device_Host.qplug on disk."),
+      outputPath: z
+        .string()
+        .optional()
+        .describe("Optional .qplug path inside QSYS_OUTPUT_DIR (defaults to cwd) to save QSYS_MCP_Dynamic_Device_Host.qplug."),
     },
     async ({ version, outputPath }) => {
       try {
@@ -301,7 +383,7 @@ export function registerPluginToolsAndResources(server: McpServer, manager: Core
         const validation = validateQplug(generated.source);
         let savedTo: string | undefined;
         if (outputPath) {
-          const resolved = path.resolve(outputPath);
+          const resolved = safeWritePath(outputPath, ".qplug");
           fs.mkdirSync(path.dirname(resolved), { recursive: true });
           fs.writeFileSync(resolved, generated.source, "utf8");
           savedTo = resolved;
