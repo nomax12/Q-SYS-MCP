@@ -130,6 +130,10 @@ export interface CoreConfig {
   readOnly?: boolean;
   /** Optional safety ceiling for gain controls in dB (prevents accidental loud blasts). */
   maxGainDb?: number;
+  /** Verify Core Manager HTTPS TLS certificate (default false for Q-SYS self-signed certs). */
+  tlsVerify?: boolean;
+  /** Optional path to a PEM CA certificate for verifying Core Manager HTTPS certificates. */
+  caCertPath?: string;
 }
 
 export interface StatusHistoryEntry {
@@ -142,7 +146,7 @@ export interface WriteAuditEntry {
   batchId?: string;
   timestamp: string;
   coreId: string;
-  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot" | "rollback";
+  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot" | "rollback" | "core_manager";
   target: string;
   previousValue?: unknown;
   newValue: unknown;

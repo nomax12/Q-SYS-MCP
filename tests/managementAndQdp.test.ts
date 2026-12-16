@@ -2,6 +2,8 @@ import http from "node:http";
 import dgram from "node:dgram";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { CoreManagerApiClient } from "../src/management/coreManagerApi.js";
+import { resolveApiClient } from "../src/tools/managementTools.js";
+import { CoreManager } from "../src/qrc/manager.js";
 import {
   parseQdpPacket,
   reconcileQdpWithMissingComponents,
@@ -14,10 +16,12 @@ describe("Core Manager REST API Client (/api/v0)", () => {
   let activeToken = "tok-initial";
   let idMode = false;
   let playlists: Array<{ id: string; name: string; media: Array<{ path: string }> }> = [];
+  let lastCreatePlaylistBody: unknown = null;
 
   beforeEach(async () => {
     activeToken = "tok-initial";
     idMode = false;
+    lastCreatePlaylistBody = null;
     playlists = [{ id: "pl-1", name: "Lobby Music", media: [{ path: "Audio/lobby.mp3" }] }];
 
     server = http.createServer((req, res) => {
@@ -34,6 +38,12 @@ describe("Core Manager REST API Client (/api/v0)", () => {
         const raw = Buffer.concat(chunks).toString("utf8");
         const body = raw ? JSON.parse(raw) : undefined;
         const url = req.url ?? "/";
+
+        if (url === "/api/v0/cores/self/access_mode" && req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ access_mode: "protected" }));
+          return;
+        }
 
         if (url === "/api/v0/logon" && req.method === "POST") {
           if (body?.username === "admin" && body?.password === "secret") {
@@ -56,6 +66,13 @@ describe("Core Manager REST API Client (/api/v0)", () => {
         if (req.headers.authorization !== `Bearer ${activeToken}`) {
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+
+        if (url === "/api/v0/reset-mid-stream") {
+          res.writeHead(200, { "Content-Type": "application/json", "Content-Length": "500" });
+          res.write('{"partial":');
+          res.socket?.destroy();
           return;
         }
 
@@ -83,14 +100,39 @@ describe("Core Manager REST API Client (/api/v0)", () => {
           return;
         }
 
+        // Link media to playlist: POST /api/v0/cores/self/media_playlists/{id}/media
+        const linkMatch = url.match(/^\/api\/v0\/cores\/self\/media_playlists\/([^/]+)\/media$/);
+        if (linkMatch && req.method === "POST") {
+          const pl = playlists.find((p) => p.id === linkMatch[1]);
+          if (!pl) {
+            res.writeHead(404);
+            res.end("Not Found");
+            return;
+          }
+          const items = Array.isArray(body) ? body : [body];
+          pl.media.push(...items);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(pl));
+          return;
+        }
+
         if (url.startsWith("/api/v0/cores/self/media_playlists")) {
           if (req.method === "GET" && url === "/api/v0/cores/self/media_playlists") {
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(playlists));
             return;
           }
+          const idMatch = url.match(/^\/api\/v0\/cores\/self\/media_playlists\/([^/]+)$/);
+          if (req.method === "GET" && idMatch) {
+            const pl = playlists.find((p) => p.id === idMatch[1]);
+            res.writeHead(pl ? 200 : 404, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(pl ?? { error: "Not Found" }));
+            return;
+          }
           if (req.method === "POST") {
-            const created = { id: "pl-2", name: body.name, media: body.media ?? [] };
+            lastCreatePlaylistBody = body;
+            // Per Q-SYS spec, POST /media_playlists only accepts { name } and ignores media
+            const created = { id: "pl-2", name: body.name, media: [] };
             playlists.push(created);
             res.writeHead(201, { "Content-Type": "application/json" });
             res.end(JSON.stringify(created));
@@ -136,13 +178,14 @@ describe("Core Manager REST API Client (/api/v0)", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("authenticates, toggles ID mode, reads network config, and manages playlists", async () => {
+  it("authenticates, toggles ID mode, reads network config, and links playlist media per spec", async () => {
     const api = new CoreManagerApiClient({
       host: "127.0.0.1",
       port,
       scheme: "http",
       username: "admin",
       password: "secret",
+      allowInsecureHttpAuth: true,
     });
 
     const info = await api.getCoreInfo();
@@ -154,14 +197,22 @@ describe("Core Manager REST API Client (/api/v0)", () => {
     const net = await api.getNetworkConfig();
     expect(net.hostname).toBe("Core-110f-Lab");
 
-    const created = (await api.createPlaylist("Chimes", ["Audio/chime.wav"])) as { id: string; name: string };
+    // Verify createPlaylist sends ONLY { name } and then links media via POST .../media
+    const created = (await api.createPlaylist("Chimes", ["Audio/chime.wav"])) as {
+      id: string;
+      name: string;
+      media: Array<{ path: string }>;
+    };
+    expect(lastCreatePlaylistBody).toEqual({ name: "Chimes" });
     expect(created.name).toBe("Chimes");
+    expect(created.media).toEqual([{ path: "Audio/chime.wav" }]);
 
     const list = (await api.listPlaylists()) as Array<{ id: string }>;
     expect(list.length).toBe(2);
 
     await api.deletePlaylist("pl-2");
     await api.logout();
+    api.destroy();
   });
 
   it("automatically re-authenticates when a bearer token expires (HTTP 401)", async () => {
@@ -171,23 +222,89 @@ describe("Core Manager REST API Client (/api/v0)", () => {
       scheme: "http",
       username: "admin",
       password: "secret",
+      allowInsecureHttpAuth: true,
     });
 
     await api.getCoreInfo();
-    // Simulate token expiry on Core
     activeToken = "tok-refreshed";
     const info2 = await api.getCoreInfo();
     expect(info2.model).toBe("Core 110f");
+    api.destroy();
+  });
+
+  it("handles mid-stream socket resets cleanly without crashing the process", async () => {
+    const api = new CoreManagerApiClient({
+      host: "127.0.0.1",
+      port,
+      scheme: "http",
+      username: "admin",
+      password: "secret",
+      allowInsecureHttpAuth: true,
+    });
+
+    await expect(api.request("GET", "/api/v0/reset-mid-stream")).rejects.toThrow(
+      /aborted|prematurely|stream error|request failed/i
+    );
+    api.destroy();
+  });
+
+  it("rejects path traversal in encodeMediaPath and cleartext HTTP passwords by default", () => {
+    expect(
+      () =>
+        new CoreManagerApiClient({
+          host: "127.0.0.1",
+          port,
+          scheme: "http",
+          username: "admin",
+          password: "secret",
+        })
+    ).toThrow(/cleartext HTTP/i);
+
+    const api = new CoreManagerApiClient({ host: "127.0.0.1", port, scheme: "http" });
+    expect(() => api.encodeMediaPath("../media_playlists/pl-1")).toThrow(/path traversal/i);
+    expect(() => api.encodeMediaPath("Audio/./secret")).toThrow(/path traversal/i);
+    expect(() => api.encodeMediaPath("Audio//double")).toThrow(/path traversal/i);
+    expect(api.encodeMediaPath("Audio/My Song.wav")).toBe(
+      "/api/v0/cores/self/media/Audio/My%20Song.wav"
+    );
+    api.destroy();
+  });
+
+  it("blocks readOnly bypass when host override matches a readOnly registered Core", async () => {
+    const manager = new CoreManager();
+    await manager.registerCore({
+      id: "ro-core",
+      host: "192.168.1.50",
+      autoConnect: false,
+      readOnly: true,
+    });
+
+    const cache = new Map<string, CoreManagerApiClient>();
+    expect(() =>
+      resolveApiClient(manager, cache, { host: "192.168.1.50" }, true)
+    ).toThrow(/read-only mode/i);
+
+    // Unknown unmanaged host also refused for writes by default
+    expect(() =>
+      resolveApiClient(manager, cache, { host: "192.168.1.99" }, true)
+    ).toThrow(/unmanaged host/i);
+
+    // Reads on readOnly Core still succeed
+    const ctx = resolveApiClient(manager, cache, { host: "192.168.1.50" }, false);
+    expect(ctx.auditCoreId).toBe("ro-core");
+    ctx.api.destroy();
   });
 });
 
 describe("QDP Discovery Protocol Parser, UDP Scanner & Reconciler", () => {
-  it("parses QDP XML packets and reconciles missing components", () => {
-    const xml1 = `<QDP><name>NV32H-Table</name><type>NV-32-H</type><lan_a_ip>192.168.1.77</lan_a_ip><version>9.12.0</version></QDP>`;
-    const xml2 = `<QDP><name>Core-110f-Main</name><type>Core 110f</type><lan_a_ip>192.168.1.50</lan_a_ip><design_name>Boardroom</design_name></QDP>`;
+  it("parses QDP XML packets, prefers top-level <name> over nested <name>, and guards empty types", () => {
+    const xmlNested = `<QDP><interface><name>eth0</name></interface><name>NV32H-Table</name><type>NV-32-H</type><lan_a_ip>192.168.1.77</lan_a_ip><version>9.12.0</version></QDP>`;
+    const xmlCore = `<QDP><name>Core-110f-Main</name><type>Core 110f</type><lan_a_ip>192.168.1.50</lan_a_ip><design_name>Boardroom</design_name></QDP>`;
+    const xmlEmptyType = `<QDP><name>Mystery-Box</name><type>-</type><lan_a_ip>192.168.1.99</lan_a_ip></QDP>`;
 
-    const d1 = parseQdpPacket(xml1, { address: "192.168.1.77", port: 2467 });
-    const d2 = parseQdpPacket(xml2, { address: "192.168.1.50", port: 2467 });
+    const d1 = parseQdpPacket(xmlNested, { address: "192.168.1.77", port: 2467 });
+    const d2 = parseQdpPacket(xmlCore, { address: "192.168.1.50", port: 2467 });
+    const d3 = parseQdpPacket(xmlEmptyType, { address: "192.168.1.99", port: 2467 });
 
     expect(d1?.name).toBe("NV32H-Table");
     expect(d1?.isCore).toBe(false);
@@ -199,16 +316,16 @@ describe("QDP Discovery Protocol Parser, UDP Scanner & Reconciler", () => {
         { name: "NV32H_Table", type: "nv_32_h" },
         { name: "Amp_Patio", type: "amplifier_cxq" },
       ],
-      [d1!, d2!]
+      [d1!, d2!, d3!]
     );
 
     expect(recon[0]?.matchType).toBe("likely_typo_or_case");
     expect(recon[0]?.matchedDevice?.name).toBe("NV32H-Table");
+    // Must NOT falsely match Mystery-Box with type "-"
     expect(recon[1]?.matchType).toBe("not_seen_on_qdp");
   });
 
   it("receives and deduplicates live UDP QDP packets", async () => {
-    // Pick a free ephemeral UDP port
     const probe = dgram.createSocket("udp4");
     const testPort = await new Promise<number>((resolve) => {
       probe.bind(0, "127.0.0.1", () => {
@@ -223,7 +340,6 @@ describe("QDP Discovery Protocol Parser, UDP Scanner & Reconciler", () => {
       joinMulticast: false,
     });
 
-    // Give scanner a moment to bind, then send two QDP beacons from the same device
     await new Promise((r) => setTimeout(r, 40));
     const sender = dgram.createSocket("udp4");
     const packet = Buffer.from(

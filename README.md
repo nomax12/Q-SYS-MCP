@@ -78,3 +78,8 @@ npm run mock-core
 - Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
 - Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
 - Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.
+
+### QDP LAN Discovery Deployment Notes
+- **Multi-NIC hosts**: Pass `interfaceAddress` (your AV/Q-LAN NIC IP) to `qsys_discover_lan_devices` so multicast joins the right interface.
+- **Docker**: UDP multicast reception requires `network_mode: host`.
+- **Same host as Q-SYS Designer**: Binding UDP port `2467` alongside Q-SYS Designer can conflict or split packets on Windows; Linux handles `reuseAddr` more cleanly.

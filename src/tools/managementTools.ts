@@ -27,19 +27,26 @@ const targetCoreFields = {
   coreId: z
     .string()
     .optional()
-    .describe("ID of a connected Core (reuses its host and credentials). Optional if `host` is passed directly."),
+    .describe("ID of a connected Core (reuses its host, credentials, and TLS/readOnly policy). Optional if `host` is passed directly."),
   host: z
     .string()
     .optional()
-    .describe("Direct IP/hostname of the Q-SYS Core (use when Core Manager is accessed without an active QRC connection)."),
+    .describe("Direct IP/hostname of the Q-SYS Core. If it matches a registered Core, that Core's readOnly policy is still enforced; writes to unknown hosts require QSYS_ALLOW_UNMANAGED_WRITES=true."),
   port: z.number().int().min(1).max(65535).optional().describe("Core Manager HTTPS/HTTP port (default 443 for https, 80 for http)."),
   scheme: z.enum(["https", "http"]).default("https").describe("Protocol scheme (default https)."),
   username: z.string().optional().describe("Optional Core Manager Access Control username."),
   password: z.string().optional().describe("Optional Core Manager Access Control password."),
+  tlsVerify: z.boolean().optional().describe("Verify TLS certificate (default false for Q-SYS self-signed certs, or true if caCertPath is configured)."),
 };
 
-function resolveApiClient(
+export interface ResolvedApiContext {
+  api: CoreManagerApiClient;
+  auditCoreId: string;
+}
+
+export function resolveApiClient(
   manager: CoreManager,
+  clientCache: Map<string, CoreManagerApiClient>,
   args: {
     coreId?: string;
     host?: string;
@@ -47,89 +54,143 @@ function resolveApiClient(
     scheme?: "https" | "http";
     username?: string;
     password?: string;
+    tlsVerify?: boolean;
   },
   requireWritable = false
-): CoreManagerApiClient {
+): ResolvedApiContext {
+  const scheme = args.scheme ?? "https";
+  let targetHost: string;
+  let username = args.username;
+  let password = args.password;
+  let rejectUnauthorized = args.tlsVerify;
+  let caCertPath: string | undefined;
+  let auditCoreId: string;
+
   if (args.host) {
-    return new CoreManagerApiClient({
-      host: args.host,
-      port: args.port,
-      scheme: args.scheme ?? "https",
-      username: args.username,
-      password: args.password,
+    // Check if the supplied host belongs to any registered Core so readOnly cannot be bypassed
+    const matchingCore = manager
+      .listCores()
+      .find((c) => c.host.toLowerCase() === args.host!.trim().toLowerCase());
+
+    if (matchingCore) {
+      const managed = manager.resolveCore(matchingCore.id);
+      if (requireWritable) {
+        manager.assertWritable(managed, "CoreManagerAPI");
+      }
+      targetHost = managed.config.host;
+      username = username ?? managed.config.username;
+      password = password ?? managed.config.password;
+      rejectUnauthorized = rejectUnauthorized ?? managed.config.tlsVerify;
+      caCertPath = managed.config.caCertPath;
+      auditCoreId = managed.config.id;
+    } else {
+      if (requireWritable && process.env.QSYS_ALLOW_UNMANAGED_WRITES !== "true") {
+        throw new Error(
+          `Refusing Core Manager write to unmanaged host "${args.host}". Connect this Core via qsys_connect first, or set QSYS_ALLOW_UNMANAGED_WRITES=true to allow writes to unregistered hosts.`
+        );
+      }
+      targetHost = args.host;
+      auditCoreId = `unmanaged:${args.host}`;
+    }
+  } else {
+    const managed = manager.resolveCore(args.coreId);
+    if (requireWritable) {
+      manager.assertWritable(managed, "CoreManagerAPI");
+    }
+    targetHost = managed.config.host;
+    username = username ?? managed.config.username;
+    password = password ?? managed.config.password;
+    rejectUnauthorized = rejectUnauthorized ?? managed.config.tlsVerify;
+    caCertPath = managed.config.caCertPath;
+    auditCoreId = managed.config.id;
+  }
+
+  const effectivePort = args.port ?? (scheme === "https" ? 443 : 80);
+  const cacheKey = `${scheme}://${targetHost}:${effectivePort}|${username ?? ""}|${String(rejectUnauthorized ?? "")}|${caCertPath ?? ""}`;
+
+  let api = clientCache.get(cacheKey);
+  if (!api) {
+    api = new CoreManagerApiClient({
+      host: targetHost,
+      port: effectivePort,
+      scheme,
+      username,
+      password,
+      rejectUnauthorized,
+      caCertPath,
     });
+    clientCache.set(cacheKey, api);
   }
 
-  const core = manager.resolveCore(args.coreId);
-  if (requireWritable) {
-    manager.assertWritable(core, "CoreManagerAPI");
-  }
-
-  return new CoreManagerApiClient({
-    host: core.config.host,
-    port: args.port,
-    scheme: args.scheme ?? "https",
-    username: args.username ?? core.config.username,
-    password: args.password ?? core.config.password,
-  });
+  return { api, auditCoreId };
 }
 
 export function registerManagementAndDiscoveryTools(
   server: McpServer,
   manager: CoreManager
 ): void {
+  // Cache CoreManagerApiClient instances per target Core so keep-alive connections & Bearer tokens are reused
+  const clientCache = new Map<string, CoreManagerApiClient>();
+
   // --- Core Manager REST API Tools ---
 
   server.tool(
     "qsys_core_info",
-    "Retrieve Q-SYS Core system metadata via Core Manager REST API (/api/v0/cores/self).",
+    "[Experimental — internal Core Manager API] Retrieve Q-SYS Core system metadata via GET /api/v0/cores/self. Not part of the public Management API docs; firmware support may vary.",
     targetCoreFields,
     async (args) => {
-      const api = resolveApiClient(manager, args, false);
       try {
+        const { api } = resolveApiClient(manager, clientCache, args, false);
         const info = await api.getCoreInfo();
         return jsonResult({ host: api.host, info });
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
 
   server.tool(
     "qsys_set_id_mode",
-    "Enable or disable the Q-SYS Core's front-panel ID LED (/api/v0/cores/self/config/id_mode) to help physically locate a Core in an AV rack.",
+    "[Experimental — internal Core Manager API] Enable or disable the Q-SYS Core's front-panel ID LED (PUT /api/v0/cores/self/config/id_mode) to locate a Core in an AV rack. Enforces readOnly guardrails and logs to the audit trail.",
     {
       ...targetCoreFields,
       enabled: z.boolean().describe("True to flash/enable the Core ID LED; false to turn it off."),
     },
     async (args) => {
-      const api = resolveApiClient(manager, args, true);
       try {
+        const { api, auditCoreId } = resolveApiClient(manager, clientCache, args, true);
+        let previousValue: unknown;
+        try {
+          previousValue = await api.getIdMode();
+        } catch {
+          // Best-effort capture
+        }
         const result = await api.setIdMode(args.enabled);
+        manager.recordAudit({
+          coreId: auditCoreId,
+          action: "core_manager",
+          target: "config/id_mode",
+          previousValue,
+          newValue: result,
+        });
         return jsonResult({ host: api.host, idMode: result });
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
 
   server.tool(
     "qsys_get_network_config",
-    "Inspect Q-SYS Core network interfaces (LAN A/B IP, DHCP/static, hostname, DNS) via Core Manager REST API.",
+    "[Experimental — internal Core Manager API] Inspect Q-SYS Core network interfaces (LAN A/B IP, DHCP/static, hostname, DNS) via GET /api/v0/cores/self/config/network.",
     targetCoreFields,
     async (args) => {
-      const api = resolveApiClient(manager, args, false);
       try {
+        const { api } = resolveApiClient(manager, clientCache, args, false);
         const network = await api.getNetworkConfig();
         return jsonResult({ host: api.host, network });
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
@@ -145,21 +206,19 @@ export function registerManagementAndDiscoveryTools(
         .describe("Optional subfolder path under /media (e.g. 'Audio' or 'CustomFolder'). Omit for root /media."),
     },
     async (args) => {
-      const api = resolveApiClient(manager, args, false);
       try {
+        const { api } = resolveApiClient(manager, clientCache, args, false);
         const resources = await api.listMedia(args.mediaPath);
         return jsonResult({ host: api.host, path: args.mediaPath ?? "/", resources });
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
 
   server.tool(
     "qsys_manage_media",
-    "Create a custom folder or delete a file/folder in the Q-SYS Core's /media storage via Core Manager REST API.",
+    "Create a custom folder or delete a file/folder in the Q-SYS Core's /media storage via Core Manager REST API. Enforces readOnly guardrails and records changes in the audit log.",
     {
       ...targetCoreFields,
       action: z.enum(["create_folder", "delete"]).describe("Operation to perform."),
@@ -167,67 +226,132 @@ export function registerManagementAndDiscoveryTools(
       folderName: z.string().optional().describe("Name of the new folder (required when action='create_folder')."),
     },
     async (args) => {
-      const api = resolveApiClient(manager, args, true);
       try {
+        const { api, auditCoreId } = resolveApiClient(manager, clientCache, args, true);
         if (args.action === "create_folder") {
           if (!args.folderName) throw new Error("folderName is required when action='create_folder'.");
           const created = await api.createMediaFolder(args.mediaPath, args.folderName);
+          manager.recordAudit({
+            coreId: auditCoreId,
+            action: "core_manager",
+            target: `media:${args.mediaPath}/${args.folderName}`,
+            newValue: { action: "create_folder", folderName: args.folderName },
+          });
           return jsonResult({ host: api.host, action: "create_folder", created });
         }
+
+        let previousValue: unknown;
+        try {
+          previousValue = await api.listMedia(args.mediaPath);
+        } catch {
+          // Best-effort metadata capture before delete
+        }
         await api.deleteMedia(args.mediaPath);
+        manager.recordAudit({
+          coreId: auditCoreId,
+          action: "core_manager",
+          target: `media:${args.mediaPath}`,
+          previousValue,
+          newValue: { action: "delete" },
+        });
         return jsonResult({ host: api.host, action: "delete", deletedPath: args.mediaPath });
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
 
   server.tool(
     "qsys_manage_playlists",
-    "List, inspect, create, update, or delete audio playlists on the Q-SYS Core via Core Manager REST API.",
+    "List, inspect, create, append tracks (add_media), replace/update, or delete audio playlists on the Q-SYS Core via Core Manager REST API. WARNING: action='update' with mediaPaths REPLACES the entire playlist's media array; use action='add_media' to append tracks safely.",
     {
       ...targetCoreFields,
-      action: z.enum(["list", "get", "create", "update", "delete"]).describe("Playlist operation."),
-      playlistId: z.string().optional().describe("Playlist UUID (required for get, update, delete)."),
+      action: z
+        .enum(["list", "get", "create", "add_media", "update", "delete"])
+        .describe("Playlist operation. Use 'add_media' to append tracks; 'update' replaces the full media list."),
+      playlistId: z.string().optional().describe("Playlist UUID (required for get, add_media, update, delete)."),
       name: z.string().optional().describe("Playlist name (for create or update)."),
-      mediaPaths: z.array(z.string()).optional().describe("Array of /media file paths (for create or update)."),
+      mediaPaths: z.array(z.string()).optional().describe("Array of /media file paths (for create, add_media, or update)."),
     },
     async (args) => {
-      const requireWrite = args.action !== "list" && args.action !== "get";
-      const api = resolveApiClient(manager, args, requireWrite);
       try {
+        const requireWrite = args.action !== "list" && args.action !== "get";
+        const { api, auditCoreId } = resolveApiClient(manager, clientCache, args, requireWrite);
+
         switch (args.action) {
           case "list":
             return jsonResult({ host: api.host, playlists: await api.listPlaylists() });
           case "get":
             if (!args.playlistId) throw new Error("playlistId is required for action='get'.");
             return jsonResult({ host: api.host, playlist: await api.getPlaylist(args.playlistId) });
-          case "create":
+          case "create": {
             if (!args.name) throw new Error("name is required for action='create'.");
-            return jsonResult({
-              host: api.host,
-              created: await api.createPlaylist(args.name, args.mediaPaths ?? []),
+            const created = await api.createPlaylist(args.name, args.mediaPaths ?? []);
+            manager.recordAudit({
+              coreId: auditCoreId,
+              action: "core_manager",
+              target: `media_playlists:${args.name}`,
+              newValue: { action: "create", name: args.name, mediaPaths: args.mediaPaths ?? [] },
             });
-          case "update":
+            return jsonResult({ host: api.host, created });
+          }
+          case "add_media": {
+            if (!args.playlistId) throw new Error("playlistId is required for action='add_media'.");
+            if (!args.mediaPaths || args.mediaPaths.length === 0) {
+              throw new Error("mediaPaths (non-empty) is required for action='add_media'.");
+            }
+            const added = await api.addPlaylistMedia(args.playlistId, args.mediaPaths);
+            manager.recordAudit({
+              coreId: auditCoreId,
+              action: "core_manager",
+              target: `media_playlists:${args.playlistId}`,
+              newValue: { action: "add_media", mediaPaths: args.mediaPaths },
+            });
+            return jsonResult({ host: api.host, playlistId: args.playlistId, added });
+          }
+          case "update": {
             if (!args.playlistId) throw new Error("playlistId is required for action='update'.");
-            return jsonResult({
-              host: api.host,
-              updated: await api.updatePlaylist(args.playlistId, {
-                ...(args.name ? { name: args.name } : {}),
-                ...(args.mediaPaths ? { media: args.mediaPaths.map((path) => ({ path })) } : {}),
-              }),
+            let previousValue: unknown;
+            try {
+              previousValue = await api.getPlaylist(args.playlistId);
+            } catch {
+              // Best-effort capture
+            }
+            const payload = {
+              ...(args.name ? { name: args.name } : {}),
+              ...(args.mediaPaths ? { media: args.mediaPaths.map((p) => ({ path: p })) } : {}),
+            };
+            const updated = await api.updatePlaylist(args.playlistId, payload);
+            manager.recordAudit({
+              coreId: auditCoreId,
+              action: "core_manager",
+              target: `media_playlists:${args.playlistId}`,
+              previousValue,
+              newValue: { action: "update", ...payload },
             });
-          case "delete":
+            return jsonResult({ host: api.host, updated });
+          }
+          case "delete": {
             if (!args.playlistId) throw new Error("playlistId is required for action='delete'.");
+            let previousValue: unknown;
+            try {
+              previousValue = await api.getPlaylist(args.playlistId);
+            } catch {
+              // Best-effort capture
+            }
             await api.deletePlaylist(args.playlistId);
+            manager.recordAudit({
+              coreId: auditCoreId,
+              action: "core_manager",
+              target: `media_playlists:${args.playlistId}`,
+              previousValue,
+              newValue: { action: "delete" },
+            });
             return jsonResult({ host: api.host, deleted: args.playlistId });
+          }
         }
       } catch (err) {
         return errorResult(err);
-      } finally {
-        await api.logout().catch(() => {});
       }
     }
   );
@@ -236,7 +360,7 @@ export function registerManagementAndDiscoveryTools(
 
   server.tool(
     "qsys_discover_lan_devices",
-    "Listen on Q-SYS Discovery Protocol (QDP) UDP multicast (224.0.23.175:2467) to discover Q-SYS Cores and peripherals on the LAN. Optionally cross-references discovered devices against Missing components on a connected Core to catch hostname typos, subnet/VLAN mismatches, or powered-off hardware.",
+    "Listen on Q-SYS Discovery Protocol (QDP) UDP multicast (224.0.23.175:2467) to discover Q-SYS Cores and peripherals on the LAN. Optionally cross-references discovered devices against Missing components on a connected Core in parallel to catch hostname typos, subnet/VLAN mismatches, or powered-off hardware.",
     {
       durationMs: z
         .number()
@@ -246,7 +370,10 @@ export function registerManagementAndDiscoveryTools(
         .default(2500)
         .describe("How long to listen for QDP beacons in milliseconds (default 2500ms; devices beacon ~1/sec)."),
       port: z.number().int().min(1).max(65535).default(2467).describe("QDP UDP port (default 2467)."),
-      interfaceAddress: z.string().optional().describe("Optional local NIC IP address to bind multicast membership."),
+      interfaceAddress: z
+        .string()
+        .optional()
+        .describe("Local NIC IP address on the AV/Q-LAN VLAN to join multicast on (strongly recommended on multi-NIC hosts so the OS doesn't bind the wrong interface)."),
       reconcileWithCoreId: z
         .string()
         .optional()
@@ -254,26 +381,33 @@ export function registerManagementAndDiscoveryTools(
     },
     async ({ durationMs, port, interfaceAddress, reconcileWithCoreId }) => {
       try {
-        const devices = await scanQdpDevices({ durationMs, port, interfaceAddress });
+        const qdpPromise = scanQdpDevices({ durationMs, port, interfaceAddress });
 
-        let reconciliation;
-        if (reconcileWithCoreId) {
-          const { client } = manager.resolveCore(reconcileWithCoreId);
-          const health = await collectSystemHealth(client);
-          const missing = health.components
-            .filter(
-              (c) =>
-                c.statusCode === QsysStatusCode.Missing ||
-                c.statusCode === QsysStatusCode.NotPresent
-            )
-            .map((c) => ({ name: c.name, type: c.type }));
-          reconciliation = reconcileQdpWithMissingComponents(missing, devices);
+        if (!reconcileWithCoreId) {
+          const devices = await qdpPromise;
+          return jsonResult({ discoveredCount: devices.length, devices });
         }
 
+        // Run QDP scan and Core health check concurrently to minimize total latency
+        const { client } = manager.resolveCore(reconcileWithCoreId);
+        const [devices, health] = await Promise.all([
+          qdpPromise,
+          collectSystemHealth(client),
+        ]);
+
+        const missing = health.components
+          .filter(
+            (c) =>
+              c.statusCode === QsysStatusCode.Missing ||
+              c.statusCode === QsysStatusCode.NotPresent
+          )
+          .map((c) => ({ name: c.name, type: c.type }));
+
+        const reconciliation = reconcileQdpWithMissingComponents(missing, devices);
         return jsonResult({
           discoveredCount: devices.length,
           devices,
-          ...(reconciliation ? { missingComponentReconciliation: reconciliation } : {}),
+          missingComponentReconciliation: reconciliation,
         });
       } catch (err) {
         return errorResult(err);
