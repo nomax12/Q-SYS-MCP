@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { MockQsysCore } from "../src/mock/mockCore.js";
 import { CoreManager } from "../src/qrc/manager.js";
+import { QsysStatusCode } from "../src/qrc/types.js";
 import { collectSystemHealth, diagnoseSystem } from "../src/diagnostics/analyzer.js";
 import { generateQplug, validateQplug } from "../src/plugins/qplugGenerator.js";
 
@@ -80,6 +81,126 @@ describe("Q-SYS MCP Server — QRC, Monitoring, Diagnostics & .qplug", () => {
     });
     const roCore = manager.resolveCore("ro-core");
     expect(() => manager.assertWritable(roCore, "Main_Gain.mute", 0)).toThrow(/read-only mode/);
+    expect(() => manager.assertWritable(roCore, "Display_Sony_BRAVIA.Reconnect", 1)).toThrow(/read-only mode/);
+  });
+
+  it("supports ResponseValues, Position updates, Trigger controls, and enriched QRC fields", async () => {
+    await manager.connect({
+      id: "qrc-rich",
+      host: "127.0.0.1",
+      port: mockCore.port,
+      username: "admin",
+      password: "secret",
+    });
+
+    const core = manager.resolveCore("qrc-rich");
+    const { client } = core;
+
+    // 1. Component.Set with ResponseValues: true returns authoritative state
+    const setRes = await client.setComponentValues(
+      "Main_Gain",
+      [{ Name: "gain", Value: -6 }],
+      { responseValues: true }
+    );
+    expect(typeof setRes).toBe("object");
+    if (typeof setRes === "object" && setRes !== null) {
+      expect(setRes.Name).toBe("Main_Gain");
+      expect(setRes.Controls[0]?.Value).toBe(-6);
+      expect(setRes.Controls[0]?.Legend).toBe("-6.0 dB");
+    }
+
+    // 2. Position write interpolates Value and updates Position
+    const posRes = await client.setComponentValues(
+      "Main_Gain",
+      [{ Name: "gain", Position: 0.5 }],
+      { responseValues: true }
+    );
+    expect(typeof posRes).toBe("object");
+    if (typeof posRes === "object" && posRes !== null) {
+      expect(posRes.Controls[0]?.Position).toBe(0.5);
+      expect(posRes.Controls[0]?.Value).toBe(-40);
+      expect(posRes.Controls[0]?.Legend).toBe("-40.0 dB");
+    }
+
+    // 3. Trigger control (pulseMs: 0 recovers faulted plugin; pulseMs: 25 pulses momentary 1 -> 0)
+    mockCore.setComponentControlValue("Display_Sony_BRAVIA", "status", QsysStatusCode.Fault);
+    const trigRes = await client.triggerComponentControl("Display_Sony_BRAVIA", "Reconnect", {
+      responseValues: true,
+    });
+    expect(typeof trigRes).toBe("object");
+    const postTriggerStatus = await client.getComponentValues("Display_Sony_BRAVIA", ["status"]);
+    expect(postTriggerStatus.Controls[0]?.Value).toBe(QsysStatusCode.OK);
+
+    const pulseRes = await client.triggerComponentControl("Display_Sony_BRAVIA", "Power", {
+      pulseMs: 25,
+      responseValues: true,
+    });
+    if (typeof pulseRes === "object" && pulseRes !== null) {
+      expect(pulseRes.Controls[0]?.Value).toBe(0);
+    }
+
+    // 4. Top-level Named Control trigger
+    const namedTrig = await client.triggerNamedControl("SystemReset");
+    expect(namedTrig.Name).toBe("SystemReset");
+    expect(namedTrig.Value).toBe(1);
+
+    // 5. Enriched metadata (Legend, Choices, Disabled, Values) passes through GetControls & ChangeGroup.Poll
+    mockCore.addComponent("RTA_EQ", "parametric_equalizer", [
+      {
+        Name: "response.curve",
+        Type: "Float",
+        Direction: "Read Only",
+        Value: 0,
+        String: "0.0dB",
+        Legend: "Flat",
+        Values: [0, 1.5, -2.0],
+        Disabled: true,
+        CssClass: "eq-curve",
+      },
+      {
+        Name: "band.1.type",
+        Type: "Text",
+        Direction: "Read/Write",
+        String: "Peaking",
+        Choices: ["Peaking", "Low-Shelf", "High-Shelf"],
+      },
+    ]);
+
+    const eqControls = await client.getComponentControls("RTA_EQ");
+    const curve = eqControls.Controls.find((c) => c.Name === "response.curve");
+    expect(curve?.Values).toEqual([0, 1.5, -2.0]);
+    expect(curve?.Disabled).toBe(true);
+    expect(curve?.Legend).toBe("Flat");
+
+    await client.changeGroupAddComponentControl("eq-watch", "RTA_EQ", ["response.curve", "band.1.type"]);
+    const cgPoll = await client.changeGroupPoll("eq-watch");
+    const cgCurve = cgPoll.Changes.find((c) => c.Name === "response.curve");
+    const cgBandType = cgPoll.Changes.find((c) => c.Name === "band.1.type");
+    expect(cgCurve?.Values).toEqual([0, 1.5, -2.0]);
+    expect(cgCurve?.Disabled).toBe(true);
+    expect(cgCurve?.CssClass).toBe("eq-curve");
+    expect(cgBandType?.Choices).toEqual(["Peaking", "Low-Shelf", "High-Shelf"]);
+    await client.changeGroupDestroy("eq-watch");
+
+    // 6. trigger_control audit entry does not break manager.rollback()
+    manager.recordAudit({
+      coreId: "qrc-rich",
+      action: "set_component",
+      target: "Main_Gain",
+      previousValue: { Name: "Main_Gain", Controls: [{ Name: "gain", Value: -12 }] },
+      newValue: [{ name: "gain", value: -40 }],
+    });
+    const trigAudit = manager.recordAudit({
+      coreId: "qrc-rich",
+      action: "trigger_control",
+      target: "Display_Sony_BRAVIA.Reconnect",
+      newValue: { triggered: true, pulseMs: 0 },
+    });
+    expect(trigAudit.action).toBe("trigger_control");
+
+    const rb = await manager.rollback({ coreId: "qrc-rich", count: 1 });
+    expect(rb.rolledBack.length).toBe(1);
+    expect(rb.rolledBack[0]?.target).toBe("Main_Gain");
   });
 
   it("supports ChangeGroup creation, polling, and cleanup", async () => {

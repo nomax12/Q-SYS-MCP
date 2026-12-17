@@ -298,11 +298,20 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
           })
         )
         .min(1),
+      returnValues: z
+        .boolean()
+        .default(false)
+        .describe("If true, passes ResponseValues: true to Component.Set and returns authoritative post-write control states."),
     },
-    async ({ coreId, componentName, controls }) => {
+    async ({ coreId, componentName, controls, returnValues }) => {
       try {
         const core = manager.resolveCore(coreId);
         for (const ctrl of controls) {
+          if (ctrl.value === undefined && ctrl.position === undefined) {
+            throw new Error(
+              `Control "${ctrl.name}" on "${componentName}" must specify at least one of value or position.`
+            );
+          }
           manager.assertWritable(core, `${componentName}.${ctrl.name}`, ctrl.value);
         }
 
@@ -323,7 +332,10 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
           ...(c.ramp !== undefined ? { Ramp: c.ramp } : {}),
         }));
 
-        const ok = await core.client.setComponentValues(componentName, qrcControls);
+        const result = returnValues
+          ? await core.client.setComponentValues(componentName, qrcControls, { responseValues: true })
+          : await core.client.setComponentValues(componentName, qrcControls);
+
         manager.recordAudit({
           coreId: core.config.id,
           action: "set_component",
@@ -331,7 +343,72 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
           previousValue,
           newValue: controls,
         });
-        return jsonResult({ coreId: core.config.id, componentName, success: ok, applied: controls });
+        return jsonResult({
+          coreId: core.config.id,
+          componentName,
+          success: typeof result === "boolean" ? result : true,
+          applied: controls,
+          ...(typeof result === "object" && result !== null ? { responseValues: result } : {}),
+        });
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.tool(
+    "qsys_trigger_control",
+    "Fire a Q-SYS Trigger (or momentary pulse) control on a Named Component or top-level Named Control. Respects readOnly guardrails and logs to the audit trail.",
+    {
+      coreId: coreIdSchema,
+      componentName: z
+        .string()
+        .optional()
+        .describe("Exact Code Name of the Named Component. Omit for a top-level Named Control."),
+      controlName: z.string().describe("Exact Trigger or Momentary control name."),
+      pulseMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(5000)
+        .default(0)
+        .describe(
+          "Optional momentary hold duration in ms before releasing to 0 (default 0 for native Q-SYS Trigger controls; use e.g. 100 for momentary boolean buttons)."
+        ),
+      returnValues: z
+        .boolean()
+        .default(false)
+        .describe("For component controls, request authoritative post-write control state via ResponseValues."),
+    },
+    async ({ coreId, componentName, controlName, pulseMs, returnValues }) => {
+      try {
+        const core = manager.resolveCore(coreId);
+        const target = componentName ? `${componentName}.${controlName}` : controlName;
+        manager.assertWritable(core, target, 1);
+
+        const result = componentName
+          ? await core.client.triggerComponentControl(componentName, controlName, {
+              pulseMs,
+              responseValues: returnValues,
+            })
+          : await core.client.triggerNamedControl(controlName, { pulseMs });
+
+        manager.recordAudit({
+          coreId: core.config.id,
+          action: "trigger_control",
+          target,
+          newValue: { triggered: true, pulseMs },
+        });
+
+        return jsonResult({
+          coreId: core.config.id,
+          triggered: true,
+          target,
+          componentName,
+          controlName,
+          pulseMs,
+          result,
+        });
       } catch (err) {
         return errorResult(err);
       }

@@ -6,6 +6,7 @@ import type {
   QrcComponentGetResult,
   QrcComponentInfo,
   QrcComponentSetControl,
+  QrcComponentSetResult,
   QrcControlValue,
   QrcEngineStatus,
   QrcJsonRpcRequest,
@@ -317,11 +318,50 @@ export class QrcClient extends EventEmitter {
   async setComponentValues(
     name: string,
     controls: QrcComponentSetControl[]
-  ): Promise<boolean> {
-    return this.send<boolean>("Component.Set", {
+  ): Promise<boolean>;
+  async setComponentValues(
+    name: string,
+    controls: QrcComponentSetControl[],
+    options: { responseValues: true }
+  ): Promise<QrcComponentSetResult>;
+  async setComponentValues(
+    name: string,
+    controls: QrcComponentSetControl[],
+    options?: { responseValues?: boolean }
+  ): Promise<QrcComponentSetResult>;
+  async setComponentValues(
+    name: string,
+    controls: QrcComponentSetControl[],
+    options?: { responseValues?: boolean }
+  ): Promise<QrcComponentSetResult> {
+    const params: Record<string, unknown> = {
       Name: name,
       Controls: controls,
-    });
+    };
+    if (options?.responseValues) {
+      params.ResponseValues = true;
+    }
+    return this.send<QrcComponentSetResult>("Component.Set", params);
+  }
+
+  async triggerComponentControl(
+    componentName: string,
+    controlName: string,
+    options?: { pulseMs?: number; responseValues?: boolean }
+  ): Promise<QrcComponentSetResult> {
+    const reqOpts = options?.responseValues ? { responseValues: true as const } : undefined;
+    const first = reqOpts
+      ? await this.setComponentValues(componentName, [{ Name: controlName, Value: 1 }], reqOpts)
+      : await this.setComponentValues(componentName, [{ Name: controlName, Value: 1 }]);
+
+    if (options?.pulseMs && options.pulseMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
+      return reqOpts
+        ? this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }], reqOpts)
+        : this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }]);
+    }
+
+    return first;
   }
 
   async getNamedControls(names: string[]): Promise<QrcControlValue[]> {
@@ -336,6 +376,18 @@ export class QrcClient extends EventEmitter {
     const params: Record<string, unknown> = { Name: name, Value: value };
     if (ramp !== undefined) params.Ramp = ramp;
     return this.send<QrcControlValue>("Control.Set", params);
+  }
+
+  async triggerNamedControl(
+    name: string,
+    options?: { pulseMs?: number }
+  ): Promise<QrcControlValue> {
+    const first = await this.setNamedControl(name, 1);
+    if (options?.pulseMs && options.pulseMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
+      return this.setNamedControl(name, 0);
+    }
+    return first;
   }
 
   async loadSnapshot(name: string, bank: number, ramp?: number): Promise<boolean> {
