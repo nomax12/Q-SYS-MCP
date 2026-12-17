@@ -11,6 +11,7 @@ import type {
   QrcEngineStatus,
   QrcJsonRpcRequest,
   QrcJsonRpcResponse,
+  QrcTriggerResult,
   StatusHistoryEntry,
 } from "./types.js";
 
@@ -348,20 +349,41 @@ export class QrcClient extends EventEmitter {
     componentName: string,
     controlName: string,
     options?: { pulseMs?: number; responseValues?: boolean }
-  ): Promise<QrcComponentSetResult> {
+  ): Promise<QrcTriggerResult<QrcComponentSetResult>> {
     const reqOpts = options?.responseValues ? { responseValues: true as const } : undefined;
-    const first = reqOpts
+    const pressResult = reqOpts
       ? await this.setComponentValues(componentName, [{ Name: controlName, Value: 1 }], reqOpts)
       : await this.setComponentValues(componentName, [{ Name: controlName, Value: 1 }]);
 
-    if (options?.pulseMs && options.pulseMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
-      return reqOpts
-        ? this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }], reqOpts)
-        : this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }]);
+    if (!options?.pulseMs || options.pulseMs <= 0) {
+      return { pressResult, released: true };
     }
 
-    return first;
+    let released = false;
+    let releaseResult: QrcComponentSetResult | undefined;
+    let releaseError: string | undefined;
+
+    const releaseWrite = () =>
+      reqOpts
+        ? this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }], reqOpts)
+        : this.setComponentValues(componentName, [{ Name: controlName, Value: 0 }]);
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
+    } finally {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          releaseResult = await releaseWrite();
+          released = true;
+          releaseError = undefined;
+          break;
+        } catch (err) {
+          releaseError = (err as Error).message ?? String(err);
+        }
+      }
+    }
+
+    return { pressResult, releaseResult, released, releaseError };
   }
 
   async getNamedControls(names: string[]): Promise<QrcControlValue[]> {
@@ -381,13 +403,32 @@ export class QrcClient extends EventEmitter {
   async triggerNamedControl(
     name: string,
     options?: { pulseMs?: number }
-  ): Promise<QrcControlValue> {
-    const first = await this.setNamedControl(name, 1);
-    if (options?.pulseMs && options.pulseMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
-      return this.setNamedControl(name, 0);
+  ): Promise<QrcTriggerResult<QrcControlValue>> {
+    const pressResult = await this.setNamedControl(name, 1);
+    if (!options?.pulseMs || options.pulseMs <= 0) {
+      return { pressResult, released: true };
     }
-    return first;
+
+    let released = false;
+    let releaseResult: QrcControlValue | undefined;
+    let releaseError: string | undefined;
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, options.pulseMs));
+    } finally {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          releaseResult = await this.setNamedControl(name, 0);
+          released = true;
+          releaseError = undefined;
+          break;
+        } catch (err) {
+          releaseError = (err as Error).message ?? String(err);
+        }
+      }
+    }
+
+    return { pressResult, releaseResult, released, releaseError };
   }
 
   async loadSnapshot(name: string, bank: number, ramp?: number): Promise<boolean> {

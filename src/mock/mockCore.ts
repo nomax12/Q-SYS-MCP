@@ -272,15 +272,15 @@ export class MockQsysCore {
     const clamped = Math.max(0, Math.min(1, position));
     ctrl.Position = clamped;
 
-    if (ctrl.ValueMin !== undefined && ctrl.ValueMax !== undefined && ctrl.ValueMax > ctrl.ValueMin) {
+    if (ctrl.Type === "Boolean") {
+      ctrl.Value = clamped >= 0.5 ? 1 : 0;
+      ctrl.String = clamped >= 0.5 ? "true" : "false";
+    } else if (ctrl.ValueMin !== undefined && ctrl.ValueMax !== undefined && ctrl.ValueMax > ctrl.ValueMin) {
       const interpolated = Number((ctrl.ValueMin + clamped * (ctrl.ValueMax - ctrl.ValueMin)).toFixed(2));
       ctrl.Value = interpolated;
       if (ctrl.Legend !== undefined && /dB$/i.test(ctrl.Legend)) {
         ctrl.String = `${interpolated.toFixed(1)}dB`;
         ctrl.Legend = `${interpolated.toFixed(1)} dB`;
-      } else if (ctrl.Type === "Boolean") {
-        ctrl.Value = clamped >= 0.5 ? 1 : 0;
-        ctrl.String = clamped >= 0.5 ? "true" : "false";
       } else {
         ctrl.String = String(interpolated);
       }

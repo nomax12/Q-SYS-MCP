@@ -98,6 +98,15 @@ export interface QrcComponentGetResult {
 
 export type QrcComponentSetResult = boolean | QrcComponentGetResult;
 
+export interface QrcTriggerResult<T = unknown> {
+  pressResult: T;
+  releaseResult?: T;
+  /** True when pulseMs === 0 (no release needed) or when the release write (Value: 0) succeeded. */
+  released: boolean;
+  /** Error message if the release write (and retry) failed, leaving the control potentially latched at 1. */
+  releaseError?: string;
+}
+
 export interface QrcComponentSetControl {
   Name: string;
   Value?: number | string | boolean;

@@ -363,9 +363,10 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
       coreId: coreIdSchema,
       componentName: z
         .string()
+        .min(1)
         .optional()
         .describe("Exact Code Name of the Named Component. Omit for a top-level Named Control."),
-      controlName: z.string().describe("Exact Trigger or Momentary control name."),
+      controlName: z.string().min(1).describe("Exact Trigger or Momentary control name."),
       pulseMs: z
         .number()
         .int()
@@ -378,15 +379,21 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
       returnValues: z
         .boolean()
         .default(false)
-        .describe("For component controls, request authoritative post-write control state via ResponseValues."),
+        .describe("For Named Component controls only, request authoritative post-write control state via ResponseValues (rejected for top-level Named Controls)."),
     },
     async ({ coreId, componentName, controlName, pulseMs, returnValues }) => {
       try {
+        if (returnValues && !componentName) {
+          throw new Error(
+            "returnValues is only supported for Named Component controls (provide componentName)."
+          );
+        }
+
         const core = manager.resolveCore(coreId);
         const target = componentName ? `${componentName}.${controlName}` : controlName;
         manager.assertWritable(core, target, 1);
 
-        const result = componentName
+        const triggerResult = componentName
           ? await core.client.triggerComponentControl(componentName, controlName, {
               pulseMs,
               responseValues: returnValues,
@@ -397,18 +404,34 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
           coreId: core.config.id,
           action: "trigger_control",
           target,
-          newValue: { triggered: true, pulseMs },
+          newValue: {
+            triggered: true,
+            pulseMs,
+            released: triggerResult.released,
+            ...(triggerResult.releaseError ? { releaseError: triggerResult.releaseError } : {}),
+          },
         });
 
-        return jsonResult({
+        const payload = {
           coreId: core.config.id,
           triggered: true,
+          released: triggerResult.released,
+          ...(triggerResult.releaseError ? { releaseError: triggerResult.releaseError } : {}),
           target,
           componentName,
           controlName,
           pulseMs,
-          result,
-        });
+          result: triggerResult.releaseResult ?? triggerResult.pressResult,
+        };
+
+        if (!triggerResult.released) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+          };
+        }
+
+        return jsonResult(payload);
       } catch (err) {
         return errorResult(err);
       }

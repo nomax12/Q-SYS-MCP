@@ -1,9 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MockQsysCore } from "../src/mock/mockCore.js";
 import { CoreManager } from "../src/qrc/manager.js";
 import { QsysStatusCode } from "../src/qrc/types.js";
 import { collectSystemHealth, diagnoseSystem } from "../src/diagnostics/analyzer.js";
 import { generateQplug, validateQplug } from "../src/plugins/qplugGenerator.js";
+import { createQsysMcpServer } from "../src/server.js";
 
 describe("Q-SYS MCP Server — QRC, Monitoring, Diagnostics & .qplug", () => {
   let mockCore: MockQsysCore;
@@ -122,12 +125,26 @@ describe("Q-SYS MCP Server — QRC, Monitoring, Diagnostics & .qplug", () => {
       expect(posRes.Controls[0]?.Legend).toBe("-40.0 dB");
     }
 
+    // 2b. Position write on a Boolean control updates Value (0/1) even without ValueMin/ValueMax
+    const boolPosRes = await client.setComponentValues(
+      "Main_Gain",
+      [{ Name: "mute", Position: 1 }],
+      { responseValues: true }
+    );
+    expect(typeof boolPosRes).toBe("object");
+    if (typeof boolPosRes === "object" && boolPosRes !== null) {
+      expect(boolPosRes.Controls[0]?.Position).toBe(1);
+      expect(boolPosRes.Controls[0]?.Value).toBe(1);
+      expect(boolPosRes.Controls[0]?.String).toBe("true");
+    }
+
     // 3. Trigger control (pulseMs: 0 recovers faulted plugin; pulseMs: 25 pulses momentary 1 -> 0)
     mockCore.setComponentControlValue("Display_Sony_BRAVIA", "status", QsysStatusCode.Fault);
     const trigRes = await client.triggerComponentControl("Display_Sony_BRAVIA", "Reconnect", {
       responseValues: true,
     });
-    expect(typeof trigRes).toBe("object");
+    expect(trigRes.released).toBe(true);
+    expect(typeof trigRes.pressResult).toBe("object");
     const postTriggerStatus = await client.getComponentValues("Display_Sony_BRAVIA", ["status"]);
     expect(postTriggerStatus.Controls[0]?.Value).toBe(QsysStatusCode.OK);
 
@@ -135,14 +152,16 @@ describe("Q-SYS MCP Server — QRC, Monitoring, Diagnostics & .qplug", () => {
       pulseMs: 25,
       responseValues: true,
     });
-    if (typeof pulseRes === "object" && pulseRes !== null) {
-      expect(pulseRes.Controls[0]?.Value).toBe(0);
+    expect(pulseRes.released).toBe(true);
+    if (typeof pulseRes.releaseResult === "object" && pulseRes.releaseResult !== null) {
+      expect(pulseRes.releaseResult.Controls[0]?.Value).toBe(0);
     }
 
     // 4. Top-level Named Control trigger
     const namedTrig = await client.triggerNamedControl("SystemReset");
-    expect(namedTrig.Name).toBe("SystemReset");
-    expect(namedTrig.Value).toBe(1);
+    expect(namedTrig.released).toBe(true);
+    expect(namedTrig.pressResult.Name).toBe("SystemReset");
+    expect(namedTrig.pressResult.Value).toBe(1);
 
     // 5. Enriched metadata (Legend, Choices, Disabled, Values) passes through GetControls & ChangeGroup.Poll
     mockCore.addComponent("RTA_EQ", "parametric_equalizer", [
@@ -201,6 +220,72 @@ describe("Q-SYS MCP Server — QRC, Monitoring, Diagnostics & .qplug", () => {
     const rb = await manager.rollback({ coreId: "qrc-rich", count: 1 });
     expect(rb.rolledBack.length).toBe(1);
     expect(rb.rolledBack[0]?.target).toBe("Main_Gain");
+  });
+
+  it("retries momentary trigger release, records audit, and surfaces releaseError when release fails", async () => {
+    await manager.connect({
+      id: "trig-fail",
+      host: "127.0.0.1",
+      port: mockCore.port,
+      username: "admin",
+      password: "secret",
+    });
+
+    const { client: qrcClient } = manager.resolveCore("trig-fail");
+    const origSetComponent = qrcClient.setComponentValues.bind(qrcClient);
+    let releaseAttempts = 0;
+
+    vi.spyOn(qrcClient, "setComponentValues").mockImplementation(((
+      name: string,
+      controls: Array<{ Name: string; Value?: number | string | boolean; Position?: number; Ramp?: number }>,
+      options?: { responseValues?: boolean }
+    ) => {
+      if (controls[0]?.Value === 0) {
+        releaseAttempts += 1;
+        return Promise.reject(new Error("QRC socket dropped during release"));
+      }
+      return origSetComponent(name, controls, options);
+    }) as typeof qrcClient.setComponentValues);
+
+    const server = createQsysMcpServer(manager);
+    const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
+
+    try {
+      const toolRes = await mcpClient.callTool({
+        name: "qsys_trigger_control",
+        arguments: {
+          coreId: "trig-fail",
+          componentName: "Display_Sony_BRAVIA",
+          controlName: "Power",
+          pulseMs: 15,
+        },
+      });
+
+      expect(releaseAttempts).toBe(2); // initial release + 1 retry
+      expect(toolRes.isError).toBe(true);
+
+      const textContent = (toolRes.content as Array<{ type: string; text: string }>)[0]?.text ?? "{}";
+      const parsed = JSON.parse(textContent);
+      expect(parsed.triggered).toBe(true);
+      expect(parsed.released).toBe(false);
+      expect(parsed.releaseError).toContain("QRC socket dropped during release");
+
+      const audits = manager.getAuditLog("trig-fail");
+      expect(audits.length).toBe(1);
+      expect(audits[0]?.action).toBe("trigger_control");
+      expect(audits[0]?.target).toBe("Display_Sony_BRAVIA.Power");
+      expect(audits[0]?.newValue).toMatchObject({
+        triggered: true,
+        pulseMs: 15,
+        released: false,
+        releaseError: "QRC socket dropped during release",
+      });
+    } finally {
+      await mcpClient.close();
+      await server.close();
+    }
   });
 
   it("supports ChangeGroup creation, polling, and cleanup", async () => {
