@@ -74,6 +74,7 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 - [x] **QDP (Q-SYS Discovery Protocol) Multicast Scanner** *(Implemented)*
   - Listens for UDP multicast QDP packets (`224.0.23.175:2467`) on the local LAN to discover Cores and Q-SYS peripherals before they are assigned to a design.
   - Cross-references QDP beacons against `Missing` inventory items to flag hostname typos, IP/subnet conflicts, and powered-off hardware.
+- [ ] **Dante, AES67 & Camera AV Network Discovery** *(Moved to [`nomax12/av-network-mcp`](https://github.com/nomax12/av-network-mcp))* — mDNS (`224.0.0.251:5353`), AES67 SAP (`239.255.255.255:9875`), WS-Discovery (`239.255.255.250:3702`), and unified AV topology scanning (`avnet_discover`) are tracked in the companion `av-network-mcp` repository.
 - [ ] **Core Event Log Ingestion & Correlation**
   - Pull Core event logs and correlate intermittent faults (e.g., PoE brownouts on NV-32-H, PTPv2 clock master changes, Dante/AES67 dropouts).
 
