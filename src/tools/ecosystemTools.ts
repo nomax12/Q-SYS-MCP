@@ -273,7 +273,7 @@ export function registerEcosystemTools(
 
   server.tool(
     "qsys_audit_design_file",
-    "Audit an offline Q-SYS design XML file (inside QSYS_DESIGNS_DIR, defaults to cwd) or pasted XML to list all components and flag any component missing a Code Name or Script Access = External/All (invisible to QRC).",
+    "Audit an offline Q-SYS design XML file (inside QSYS_DESIGNS_DIR, defaults to ./designs) or pasted XML to list all components and flag any component missing a Code Name or Script Access = External/All (invisible to QRC).",
     {
       filePath: z
         .string()

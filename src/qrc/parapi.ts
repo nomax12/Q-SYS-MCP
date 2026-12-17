@@ -41,8 +41,6 @@ export async function paGetConfig(client: QrcClient): Promise<unknown> {
   return client.send("PA.GetConfig", {});
 }
 
-export const paGetZones = paGetConfig;
-
 export async function paSubmitPage(
   client: QrcClient,
   options: PaPageSubmitOptions

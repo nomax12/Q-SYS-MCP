@@ -98,7 +98,9 @@ export function auditQsysDesignXml(xml: string, sourceLabel = "<inline>"): Desig
 }
 
 export function auditQsysDesignFile(filePath: string): DesignAuditReport {
-  const baseDir = path.resolve(process.env.QSYS_DESIGNS_DIR ?? process.cwd());
+  const baseDir = path.resolve(
+    process.env.QSYS_DESIGNS_DIR ?? path.join(process.cwd(), "designs")
+  );
   const resolved = path.resolve(baseDir, filePath);
   if (!resolved.startsWith(baseDir + path.sep)) {
     throw new Error(
