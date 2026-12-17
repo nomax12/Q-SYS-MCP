@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { MockQsysCore } from "../src/mock/mockCore.js";
 import { CoreManager } from "../src/qrc/manager.js";
 import {
@@ -218,5 +218,89 @@ describe("Guided Minimal-GUI Setup & Automated Commissioning", () => {
     expect(unsafe.passed).toBe(false);
     expect(unsafe.summary.errors).toBe(1);
     expect(unsafe.actions[0]?.reason).toContain("maxGainDb");
+  });
+
+  it("reports status code 5 (Initializing) separately without failing verification", async () => {
+    mockCore.setComponentControlValue("NV32H_Table", "status", 5);
+
+    await manager.connect({
+      id: "lab-core",
+      host: "127.0.0.1",
+      port: mockCore.port,
+    });
+
+    const verification = await verifySkeletonAgainstCore(
+      manager,
+      [
+        {
+          codeName: "Main_Gain",
+          componentType: "gain",
+          required: true,
+          purpose: "Program gain",
+          scriptAccess: "External",
+        },
+        {
+          codeName: "NV32H_Table",
+          componentType: "video_endpoint",
+          required: true,
+          purpose: "Initializing NV endpoint",
+          scriptAccess: "External",
+        },
+      ],
+      "lab-core"
+    );
+
+    expect(verification.passed).toBe(true);
+    expect(verification.summary.ok).toBe(1);
+    expect(verification.summary.initializing).toBe(1);
+    expect(verification.summary.degraded).toBe(0);
+
+    const initCheck = verification.checks.find((c) => c.codeName === "NV32H_Table");
+    expect(initCheck?.status).toBe("initializing");
+    expect(verification.nextStep).toMatch(/wait.*re-run/i);
+  });
+
+  it("skips Snapshot.Save when any baseline control write fails", async () => {
+    await manager.connect({
+      id: "lab-core",
+      host: "127.0.0.1",
+      port: mockCore.port,
+      maxGainDb: 0,
+    });
+
+    const { client } = manager.resolveCore("lab-core");
+    const saveSpy = vi.spyOn(client, "saveSnapshot");
+
+    const result = await commissionSkeletonOnCore(
+      manager,
+      [
+        {
+          codeName: "Main_Gain",
+          componentType: "gain",
+          required: true,
+          purpose: "Failing baseline write (exceeds maxGainDb)",
+          scriptAccess: "External",
+          baselineControls: [{ name: "gain", value: 12 }],
+        },
+        {
+          codeName: "Display_Sony_BRAVIA", // live component treated as snapshot bank in contract
+          componentType: "snapshot_controller",
+          required: true,
+          purpose: "Baseline snapshot bank",
+          scriptAccess: "External",
+          isSnapshotBank: true,
+          snapshotBankNumber: 1,
+        },
+      ],
+      { coreId: "lab-core", dryRun: false, saveBaselineSnapshot: true }
+    );
+
+    expect(result.passed).toBe(false);
+    expect(result.summary.errors).toBe(1);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    const snapAction = result.actions.find((a) => a.action === "save_snapshot");
+    expect(snapAction?.status).toBe("skipped");
+    expect(snapAction?.reason).toMatch(/baseline control writes failed/i);
   });
 });

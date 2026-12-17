@@ -126,7 +126,7 @@ export interface SkeletonComponentCheck {
   codeName: string;
   componentType: string;
   required: boolean;
-  status: "ok" | "degraded" | "case_or_typo_mismatch" | "missing";
+  status: "ok" | "initializing" | "degraded" | "case_or_typo_mismatch" | "missing";
   matchedLiveName?: string;
   matchedLiveType?: string;
   liveStatusString?: string;
@@ -143,6 +143,7 @@ export interface SkeletonVerificationResult {
     expectedTotal: number;
     requiredTotal: number;
     ok: number;
+    initializing: number;
     degraded: number;
     mismatched: number;
     missingRequired: number;
@@ -786,24 +787,38 @@ export async function verifySkeletonAgainstCore(
         // Non-fatal: some components (e.g. Snapshot Controller) may not expose status controls
       }
 
-      const isDegraded =
+      const isInitializing =
         liveStatusCode !== undefined
-          ? liveStatusCode > 0
+          ? liveStatusCode === 5
+          : liveStatusString !== undefined && /\binitializing\b/i.test(liveStatusString);
+
+      const isDegraded =
+        !isInitializing &&
+        (liveStatusCode !== undefined
+          ? liveStatusCode >= 1 && liveStatusCode <= 4
           : liveStatusString !== undefined &&
-            /\b(compromised|fault|missing|not present|error|offline)\b/i.test(liveStatusString);
+            /\b(compromised|fault|missing|not present|error|offline)\b/i.test(liveStatusString));
+
+      const status: SkeletonComponentCheck["status"] = isInitializing
+        ? "initializing"
+        : isDegraded
+          ? "degraded"
+          : "ok";
 
       checks.push({
         codeName: spec.codeName,
         componentType: spec.componentType,
         required: spec.required,
-        status: isDegraded ? "degraded" : "ok",
+        status,
         matchedLiveName: exact.Name,
         matchedLiveType: exact.Type,
         liveStatusCode,
         liveStatusString,
-        remediation: isDegraded
-          ? `Component "${exact.Name}" is present but reporting status "${liveStatusString ?? liveStatusCode}". Check hardware connection / Inventory name.`
-          : undefined,
+        remediation: isInitializing
+          ? `Component "${exact.Name}" is still initializing ("${liveStatusString ?? liveStatusCode}"). Wait a few seconds and re-run qsys_verify_skeleton.`
+          : isDegraded
+            ? `Component "${exact.Name}" is present but reporting status "${liveStatusString ?? liveStatusCode}". Check hardware connection / Inventory name.`
+            : undefined,
       });
       continue;
     }
@@ -837,6 +852,7 @@ export async function verifySkeletonAgainstCore(
     .map((c) => ({ name: c.Name, type: c.Type }));
 
   const ok = checks.filter((c) => c.status === "ok").length;
+  const initializing = checks.filter((c) => c.status === "initializing").length;
   const degraded = checks.filter((c) => c.status === "degraded").length;
   const mismatched = checks.filter((c) => c.status === "case_or_typo_mismatch").length;
   const missingRequired = checks.filter((c) => c.status === "missing" && c.required).length;
@@ -848,9 +864,11 @@ export async function verifySkeletonAgainstCore(
     mismatched === 0 &&
     degraded === 0;
 
-  const nextStep = passed
-    ? "Skeleton verified! Run qsys_commission_skeleton (dryRun: true first, then dryRun: false) to apply baseline gains, mutes, and save Snapshot Bank 1."
-    : "Fix the missing, mismatched, or degraded components listed in `checks` in Q-SYS Designer, click Save to Core & Run, and re-run qsys_verify_skeleton.";
+  const nextStep = !passed
+    ? "Fix the missing, mismatched, or degraded components listed in `checks` in Q-SYS Designer, click Save to Core & Run, and re-run qsys_verify_skeleton."
+    : initializing > 0
+      ? "Skeleton components are present, but one or more components are still initializing. Wait a few seconds and re-run qsys_verify_skeleton before commissioning."
+      : "Skeleton verified! Run qsys_commission_skeleton (dryRun: true first, then dryRun: false) to apply baseline gains, mutes, and save Snapshot Bank 1.";
 
   return {
     coreId: core.config.id,
@@ -861,6 +879,7 @@ export async function verifySkeletonAgainstCore(
       expectedTotal: expectedContract.length,
       requiredTotal,
       ok,
+      initializing,
       degraded,
       mismatched,
       missingRequired,
@@ -979,10 +998,26 @@ export async function commissionSkeletonOnCore(
   }
 
   // 2. Optionally save baseline Snapshot Bank(s) after control baselines are set
+  const hasBaselineErrors = actions.some(
+    (a) => a.action === "set_component" && a.status === "error"
+  );
+
   if (saveBaselineSnapshot) {
     for (const spec of expectedContract) {
       if (!spec.isSnapshotBank) continue;
       const bank = spec.snapshotBankNumber ?? 1;
+
+      if (hasBaselineErrors) {
+        actions.push({
+          component: spec.codeName,
+          action: "save_snapshot",
+          snapshotBank: bank,
+          status: "skipped",
+          reason:
+            "Skipped baseline snapshot save because one or more baseline control writes failed.",
+        });
+        continue;
+      }
 
       if (!liveNames.has(spec.codeName)) {
         actions.push({
@@ -1061,7 +1096,7 @@ export async function commissionSkeletonOnCore(
     summary: { planned, applied, skipped, errors },
     rollbackHint:
       !dryRun && batchId && applied > 0
-        ? `To undo all control writes from this commissioning run, call qsys_rollback with batchId="${batchId}".`
+        ? `To undo control writes from this commissioning run, call qsys_rollback with batchId="${batchId}" (note: Snapshot Bank overwrites cannot be reversed by qsys_rollback).`
         : undefined,
   };
 }
