@@ -106,3 +106,76 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
   - Webhook / Slack / Home Assistant / ServiceNow notifications triggered by unsolicited QRC `EngineStatus` or ChangeGroup fault transitions.
 - [ ] **Offline `.qsys` Design Inspector**
   - Inspect `.qsys` design files to audit which components are missing `Script Access: External/All`, map signal routing, and auto-generate room AV documentation.
+
+---
+
+### Phase 5 — Hardening, Operations & Fleet Readiness *(Proposed)*
+
+These items come from the cross-PR review of #1–#9. By the time those PRs land, the server exposes about 60 tools, several of which make live changes. The priorities below harden that surface before it is deployed on an AV VLAN (Phase 4 Docker). Work them roughly in order. Ship **one PR per item**, following `AGENTS.md`.
+
+#### P0 — Safety hardening (do before Phase 4 Docker deployment)
+- [ ] **5.1 Persistent audit log**
+  - The audit log currently lives only in memory (200 entries, `CoreManager.auditLog`). It is lost on restart, which also makes `qsys_rollback` impossible after a crash or redeploy.
+  - Append every `WriteAuditEntry` to a JSONL file (`QSYS_AUDIT_LOG_PATH`, default `./data/audit.jsonl`) and reload the newest entries on startup. Add size-based rotation.
+  - *Done when:* a test restarts `CoreManager` and still rolls back a `batchId` written before the restart.
+- [ ] **5.2 HTTP transport authentication & DNS-rebinding protection**
+  - `--http` currently has no authentication. It is only safe because it defaults to `127.0.0.1`, and Phase 4 Docker binds `0.0.0.0`.
+  - Require `MCP_AUTH_TOKEN` (Bearer) whenever the host is not loopback, and refuse to start otherwise. Validate `Host` and `Origin` against an allowlist (`MCP_ALLOWED_HOSTS`). Compare tokens in constant time.
+  - *Done when:* tests show a missing or bad token returns 401, a non-loopback bind without a token exits with a clear error, and a request with a foreign `Origin` is rejected.
+- [ ] **5.3 Shared security module (`src/security/`)**
+  - Consolidate the duplicated guards into one tested module:
+    - the SSRF/IP classifier (`protocolTester.ts` in #2, `webhookMonitor.ts` in #3);
+    - the sandboxed-path helpers (`QSYS_DOCS_DIR`, `QSYS_OUTPUT_DIR`, `QSYS_DESIGNS_DIR`, Dante presets);
+    - the argv/option-injection validation (Dante, #7).
+  - Pin the validated IP in `http.request` via a custom `lookup` to close the DNS-rebinding TOCTOU gap.
+  - *Depends on:* #2, #3, #7 merged.
+- [ ] **5.4 Unified policy configuration** *(supersedes Phase 4 "Policy Engine & Guardrails")*
+  - Replace the scattered env flags (`QSYS_READ_ONLY`, `QSYS_ALLOW_DEVICE_TESTS`, `QSYS_ALLOW_UNMANAGED_WRITES`, `QSYS_PA_MIN_PRIORITY`, `QSYS_PA_ALLOW_EMERGENCY`, `QSYS_ALLOW_PRIVATE_*`, Dante write gate) with a `policy` block per Core in `cores.json` plus a global default. Support the profiles `read_only`, `safe_remediation` and `full_control`, a protected-component denylist, a `maxGainDb` cap, and the PA priority floor.
+  - Keep the env vars as overrides for backwards compatibility.
+  - Add a `qsys_get_policy` tool so agents can see what is allowed *before* attempting a write.
+- [ ] **5.5 Human confirmation for high-impact actions (MCP elicitation)**
+  - Ask the user to confirm, via MCP `elicitation/create`, before:
+    - PA pages at priority ≤ 2;
+    - Dante bulk subscription removal or preset load;
+    - Snapshot Bank overwrites (cannot be rolled back);
+    - Core Manager media deletes;
+    - `dryRun=false` self-heal batches over N actions.
+  - When the client does not support elicitation, fall back to an explicit `confirm: true` parameter.
+
+#### P1 — Operations
+- [ ] **5.6 Toolsets / tool profiles**
+  - Roughly 60 tools in one list hurts agent tool selection. Add `QSYS_TOOLSETS=core,diagnostics,setup,management,dante,pa,ui,plugins` (default: all).
+  - Add a `read_only` profile that does not register write tools at all (rather than registering them and refusing at call time).
+- [ ] **5.7 Design drift detection**
+  - `qsys_capture_baseline`: save the component inventory, control names/types/directions and selected values for a Core, as JSON on disk.
+  - `qsys_diff_baseline`: report added or removed components, renamed Code Names, changed control sets, value drift and a `DesignCode` change (someone re-pushed the design).
+  - Reuse the skeleton-contract format from #6.
+- [ ] **5.8 Scheduled health monitor & history**
+  - An in-process scheduler (`QSYS_HEALTH_INTERVAL`) runs `qsys_room_readiness_check` / `qsys_diagnose_system` per Core and keeps a bounded history (JSONL or SQLite).
+  - New tools: `qsys_health_history` and `qsys_health_changes_since` ("what changed since yesterday?"), including trends such as amp temperature and idle meter levels.
+  - Transitions feed the alert webhooks (#3).
+- [ ] **5.9 Live MCP resources with subscriptions**
+  - Expose `qsys://cores/{id}/status`, `qsys://cores/{id}/alerts` and `qsys://cores/{id}/audit` as subscribable resources. Emit `notifications/resources/updated` on `EngineStatus` and ChangeGroup fault transitions so agents stop polling.
+- [ ] **5.10 Commissioning / as-built report export**
+  - Generate a client-handoff document per room: inventory and firmware, Code Names, baseline values, Dante routes, readiness results, open findings and the audit trail.
+  - Output as Markdown and print-ready HTML, built from #6 (setup/commission), #7 (Dante), #9 (control map) and the Phase 2 discovery data.
+
+#### P2 — Quality, testing & release
+- [ ] **5.11 Mock Core fault scenarios & QRC record/replay**
+  - Named fault scenarios for the mock: amp over-temperature, NV-32-H PoE loss, redundant Core failover, plugin socket flapping, Dante clock loss.
+  - A `--record` mode that captures real Core QRC traffic into fixtures so protocol behaviour can be regression-tested without hardware.
+- [ ] **5.12 Hardware verification of unconfirmed protocol assumptions**
+  - Add a read-only smoke script (`npm run smoke -- --core <host>`) and `docs/HARDWARE_VERIFICATION.md` tracking assumptions not yet confirmed on a real Core or Emulator:
+    - the Core Manager `GET /cores/self`, `config/id_mode` and `config/network` endpoints;
+    - the `Component.Set` `ResponseValues` response shape (#8);
+    - the Software Dante RX `channel.N.subscription.*` control names (#7);
+    - QRWC on V-Core (#9).
+- [ ] **5.13 Versioning & release pipeline**
+  - Derive `SERVER_VERSION` from `package.json` (it is currently hard-coded to `0.1.0`), add a `CHANGELOG.md`, and add a tagged-release workflow that publishes the npm package and a multi-arch Docker image to GHCR (feeds Phase 4).
+
+#### P3 — Feature extensions
+- [ ] **5.14 Camera control & health tools**
+  - PTZ preset recall/save, home, privacy, and stream/status health for Q-SYS NC and PTZ-IP camera components over QRC.
+  - Respect the momentary press/release safety from #8, and never subscribe to `jpeg.data` by default.
+- [ ] **5.15 Unified AV network topology scan**
+  - Implement the planned `qsys_discover_av_network` (from #5) on top of QDP (#1) and Dante (#7). Merge the results into one device list that feeds `qsys_generate_setup_guide` (#6) directly.
