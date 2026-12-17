@@ -86,6 +86,8 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
   - `qsys_self_heal` (dry-run preview + live execution with verification), `qsys_room_readiness_check` (pre-meeting/daily sweep + optional snapshot recall), and `qsys_rollback` (1-click rollback by `batchId`, `auditId`, or last N writes).
 - [x] **Audio Signal-Path & Metering Diagnostics** *(Implemented)*
   - `qsys_trace_signal_path` samples meters, gain, mute, standby, and status via temporary ChangeGroups to pinpoint exactly where audio drops.
+- [x] **Dante Network Control, Golden Presets & Self-Healing (`netaudio`)** *(Implemented)*
+  - Exposes local Dante LAN discovery, TX/RX channel listing, crosspoint subscriptions, device renaming, PTP clock/sample-rate diagnostics, Dante Controller-compatible Golden Dante Patch XML presets (`save`/`load`/`show`/`list`), and automated route self-healing (`dante_self_heal`, bridging third-party RX via `netaudio` and Q-SYS Software Dante RX via `qsys_set_component`).
 - [ ] **PARAPI (PA / Paging Remote API)**
   - Support `PA.PageSubmit`, `PA.ZoneStatusConfigure`, and zone/tag/priority inspection for paging systems.
 

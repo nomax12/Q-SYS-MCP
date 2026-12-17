@@ -71,9 +71,11 @@ npm run mock-core
 | **Diagnostics & Remediation** | `qsys_diagnose_system`, `qsys_set_control`, `qsys_set_component`, `qsys_load_snapshot`, `qsys_save_snapshot`, `qsys_get_audit_log` |
 | **Self-Healing & Readiness** | `qsys_self_heal`, `qsys_rollback`, `qsys_trace_signal_path`, `qsys_room_readiness_check` |
 | **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
+| **Dante Audio (`netaudio`)** | `dante_list_devices`, `dante_list_channels`, `dante_list_subscriptions`, `dante_set_subscription`, `dante_rename_device`, `dante_diagnose`, `dante_preset`, `dante_self_heal` |
 | **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
 
 ### Prompts & Resources
 - Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
 - Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
+- Prompt **`troubleshoot_dante_network`** — Dante + Q-SYS crosspoint troubleshooting & Golden Dante Patch self-healing playbook.
 - Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.
