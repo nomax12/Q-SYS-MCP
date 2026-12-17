@@ -70,6 +70,7 @@ npm run mock-core
 | **Monitoring & Status** | `qsys_status`, `qsys_list_components`, `qsys_get_component_controls`, `qsys_get_component`, `qsys_get_control`, `qsys_get_system_health` |
 | **Diagnostics & Remediation** | `qsys_diagnose_system`, `qsys_set_control`, `qsys_set_component`, `qsys_load_snapshot`, `qsys_save_snapshot`, `qsys_get_audit_log` |
 | **Self-Healing & Readiness** | `qsys_self_heal`, `qsys_rollback`, `qsys_trace_signal_path`, `qsys_room_readiness_check` |
+| **Core Manager & LAN Discovery** | `qsys_core_info`, `qsys_set_id_mode`, `qsys_get_network_config`, `qsys_list_media`, `qsys_manage_media`, `qsys_manage_playlists`, `qsys_discover_lan_devices` |
 | **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
 | **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
 
@@ -77,3 +78,8 @@ npm run mock-core
 - Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
 - Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
 - Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.
+
+### QDP LAN Discovery Deployment Notes
+- **Multi-NIC hosts**: Pass `interfaceAddress` (your AV/Q-LAN NIC IP) to `qsys_discover_lan_devices` so multicast joins the right interface.
+- **Docker**: UDP multicast reception requires `network_mode: host`.
+- **Same host as Q-SYS Designer**: Binding UDP port `2467` alongside Q-SYS Designer can conflict or split packets on Windows; Linux handles `reuseAddr` more cleanly.

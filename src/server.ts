@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CoreManager } from "./qrc/manager.js";
 import { registerCoreTools } from "./tools/coreTools.js";
 import { registerPluginToolsAndResources } from "./tools/pluginTools.js";
+import { registerManagementAndDiscoveryTools } from "./tools/managementTools.js";
 
 export const SERVER_NAME = "q-sys-mcp";
 export const SERVER_VERSION = "0.1.0";
@@ -16,6 +17,7 @@ export function createQsysMcpServer(manager: CoreManager): McpServer {
   });
 
   registerCoreTools(server, manager);
+  registerManagementAndDiscoveryTools(server, manager);
   registerPluginToolsAndResources(server);
 
   return server;
