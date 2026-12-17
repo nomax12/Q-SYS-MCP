@@ -111,6 +111,8 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 
 ### Phase 5 — Hardening, Operations & Fleet Readiness *(Proposed)*
 
+> **Repo split (2026-12-17):** Dante and AV network tooling moved to [`nomax12/av-network-mcp`](https://github.com/nomax12/av-network-mcp). That covers the #7 `dante_*` tools, the Dante/AES67/camera discovery planned in #5, and NETGEAR switch diagnostics. Q-SYS-MCP keeps QDP, the Core Manager API and Q-SYS Software Dante RX/TX routing over QRC. Full details are in that repo's `docs/MIGRATION.md`.
+
 These items come from the cross-PR review of #1–#9. By the time those PRs land, the server exposes about 60 tools, several of which make live changes. The priorities below harden that surface before it is deployed on an AV VLAN (Phase 4 Docker). Work them roughly in order. Ship **one PR per item**, following `AGENTS.md`.
 
 #### P0 — Safety hardening (do before Phase 4 Docker deployment)
@@ -177,5 +179,6 @@ These items come from the cross-PR review of #1–#9. By the time those PRs land
 - [ ] **5.14 Camera control & health tools**
   - PTZ preset recall/save, home, privacy, and stream/status health for Q-SYS NC and PTZ-IP camera components over QRC.
   - Respect the momentary press/release safety from #8, and never subscribe to `jpeg.data` by default.
-- [ ] **5.15 Unified AV network topology scan**
-  - Implement the planned `qsys_discover_av_network` (from #5) on top of QDP (#1) and Dante (#7). Merge the results into one device list that feeds `qsys_generate_setup_guide` (#6) directly.
+- [ ] **5.15 Consume the unified AV network topology scan**
+  - The scan itself (Dante mDNS, AES67 SAP, PTP, camera discovery, switch LLDP) now lives in `av-network-mcp` as `avnet_discover` (its ROADMAP N1.4).
+  - Here: let `qsys_generate_setup_guide` (#6) accept that output merged with this repo's QDP results (#1). Keep the device shape compatible across both repos.
