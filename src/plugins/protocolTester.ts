@@ -122,6 +122,10 @@ export function luaPatternToRegExp(luaPattern: string): RegExp {
         const lower = next.toLowerCase();
         if (next === lower && LUA_CLASS_INNERS[lower]) {
           out += LUA_CLASS_INNERS[lower]!;
+        } else if (next !== lower && LUA_CLASS_INNERS[lower]) {
+          throw new Error(
+            `Negated Lua character class "%${next}" inside [...] is not supported; use "[^...]" or an outside class instead.`
+          );
         } else if (next === "%") {
           out += "%";
         } else if (next === "-" || next === "]" || next === "[" || next === "^" || next === "\\") {
@@ -776,7 +780,10 @@ function classifyIpAddress(ip: string): "always_block" | "private" | "public" {
   return "public";
 }
 
-async function assertSafeDocUrl(parsedUrl: URL, allowPrivateHosts = false): Promise<void> {
+async function assertSafeDocUrl(
+  parsedUrl: URL,
+  allowPrivateHosts = false
+): Promise<{ address: string; family: 4 | 6 }> {
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
     throw new Error(`Unsupported URL protocol: ${parsedUrl.protocol}`);
   }
@@ -811,15 +818,23 @@ async function assertSafeDocUrl(parsedUrl: URL, allowPrivateHosts = false): Prom
     }
   };
 
-  if (net.isIP(hostname) !== 0) {
+  const ipVersion = net.isIP(hostname);
+  if (ipVersion !== 0) {
     checkIp(hostname);
-    return;
+    return { address: hostname, family: ipVersion === 6 ? 6 : 4 };
   }
 
   const resolved = await dns.promises.lookup(hostname, { all: true });
+  if (resolved.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for "${hostname}".`);
+  }
   for (const entry of resolved) {
     checkIp(entry.address);
   }
+  return {
+    address: resolved[0]!.address,
+    family: resolved[0]!.family === 6 ? 6 : 4,
+  };
 }
 
 /**
@@ -899,7 +914,7 @@ export async function fetchDeviceDocs(options: {
   let fetched: { contentType: string; body: string; streamTruncated: boolean } | undefined;
 
   while (true) {
-    await assertSafeDocUrl(currentUrl, options.allowPrivateHosts);
+    const pinned = await assertSafeDocUrl(currentUrl, options.allowPrivateHosts);
 
     const stepResult = await new Promise<
       | { redirectTo: URL }
@@ -913,10 +928,28 @@ export async function fetchDeviceDocs(options: {
       };
 
       const transport = currentUrl.protocol === "https:" ? https : http;
+      const pinnedLookup: http.RequestOptions["lookup"] = ((
+        _hostname: string,
+        lookupOpts: unknown,
+        cb: (...args: unknown[]) => void
+      ) => {
+        const callback = typeof lookupOpts === "function" ? (lookupOpts as (...args: unknown[]) => void) : cb;
+        const wantsAll =
+          typeof lookupOpts === "object" &&
+          lookupOpts !== null &&
+          (lookupOpts as { all?: boolean }).all === true;
+        if (wantsAll) {
+          callback(null, [{ address: pinned.address, family: pinned.family }]);
+        } else {
+          callback(null, pinned.address, pinned.family);
+        }
+      }) as http.RequestOptions["lookup"];
+
       const req = transport.get(
         currentUrl,
         {
           timeout: 10_000,
+          lookup: pinnedLookup,
           headers: {
             "User-Agent": "q-sys-mcp/0.1.0",
             Accept: "text/html,text/plain,application/json,*/*",
