@@ -270,6 +270,12 @@ export function classifyControl(
     control.Positions?.length ?? 0
   );
 
+  const isExplicitlyWritable =
+    typeof control.Direction === "string" && /write/i.test(control.Direction);
+  const isCameraOrPtz = Boolean(
+    componentType && /(camera|ptz|onvif|nc[-_]?[0-9]|lens)/i.test(componentType)
+  );
+
   if (arrayLen > 0) {
     archetype = "array";
     kind = readOnly ? "read" : "write";
@@ -298,7 +304,9 @@ export function classifyControl(
     bindMode = "string";
     notes.push("Selector / combo control — render Choices[] and write selected String.");
   } else if (
-    /(^|[._-])(meter|peak|rms|vu|gr|gain[._-]?reduction)([._-]|$)/i.test(name) ||
+    (!isExplicitlyWritable &&
+      /(^|[._-])(meter|peak|rms|vu|gain[._-]?reduction)([._-]|$)/i.test(name)) ||
+    (readOnly && /(^|[._-])gr([._-]|$)/i.test(name)) ||
     (readOnly &&
       typeLower === "float" &&
       /\bdB(FS)?\s*$/i.test(`${control.String ?? ""} ${control.Legend ?? ""}`.trim()))
@@ -333,7 +341,8 @@ export function classifyControl(
     } else if (
       /(^|[._-])(pan|tilt|zoom)[._-]/i.test(name) ||
       /^focus[._-](near|far)$/i.test(name) ||
-      /[._-](up|down|left|right|in|out|hold|jog|nudge)$/i.test(name)
+      /[._-](up|down|left|right|hold|jog|nudge)$/i.test(name) ||
+      (isCameraOrPtz && /[._-](in|out)$/i.test(name))
     ) {
       archetype = "momentary";
       kind = "momentary";
