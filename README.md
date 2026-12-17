@@ -74,12 +74,16 @@ npm run mock-core
 | **Live Watching** | `qsys_change_group_add_controls`, `qsys_change_group_add_component`, `qsys_change_group_poll`, `qsys_change_group_clear`, `qsys_change_group_destroy` |
 | **Guided Setup & Commissioning** | `qsys_generate_setup_guide`, `qsys_verify_skeleton`, `qsys_commission_skeleton` |
 | **Device Plugins (`.qplug`)** | `qsys_generate_qplug`, `qsys_validate_qplug` |
+| **UI Discovery & Wiring** | `qsys_export_control_map`, `qsys_validate_manifest`, `qsys_qrwc_preflight` |
 
 ### Prompts & Resources
 - Prompt **`troubleshoot_qsys_system`** — Safe, step-by-step Q-SYS issue triage & resolution playbook.
 - Prompt **`create_qsys_plugin_from_docs`** — Turns pasted vendor protocol docs into a validated `.qplug` plugin.
 - Prompt **`guided_system_setup`** — Minimal-GUI Designer skeleton guide + automated verification & commissioning playbook.
+- Prompt **`discover_and_wire_qsys_ui`** — Runs QRWC preflight, exports typed control maps, and validates UI manifests.
 - Resource **`qsys://docs/plugin-authoring-guide`** — Q-SYS Lua & `.qplug` reference for agents.
+- Resource **`qsys://docs/control-archetypes`** — Q-SYS control state model, `Position` taper rule, archetypes, and manifest contract.
+- Resource **`qsys://docs/qrwc-wiring-guide`** — QRWC preflight checklist, ChangeGroup polling limits, reconnects, and hosting notes.
 
 ### QDP LAN Discovery Deployment Notes
 - **Multi-NIC hosts**: Pass `interfaceAddress` (your AV/Q-LAN NIC IP) to `qsys_discover_lan_devices` so multicast joins the right interface.
