@@ -123,27 +123,31 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 
 > **Repo split (2026-12-17):** Dante and AV network tooling moved to [`nomax12/av-network-mcp`](https://github.com/nomax12/av-network-mcp). That covers the #7 `dante_*` tools, the Dante/AES67/camera discovery planned in #5, and NETGEAR switch diagnostics. Q-SYS-MCP keeps QDP, the Core Manager API and Q-SYS Software Dante RX/TX routing over QRC. Full details are in that repo's `docs/MIGRATION.md`.
 
+> **Support gateway (2026-12-18):** [`nomax12/qsys-support-gateway`](https://github.com/nomax12/qsys-support-gateway) puts this server behind a multi-tenant gateway so helpdesks can give clients agentic Q-SYS support. The gateway owns policy (tenant map, tiers, allowlists, approvals). This server stays the engine and runs on site in `read_only` or `safe_remediation` as a second line of defence. Several items below are prerequisites for it, marked **(gateway)**; see the gateway's `ROADMAP.md` for its phases G0–G4.
+
 These items come from the cross-PR review of #1–#9. By the time those PRs land, the server exposes about 60 tools, several of which make live changes. The priorities below harden that surface before it is deployed on an AV VLAN (Phase 4 Docker). Work them roughly in order. Ship **one PR per item**, following `AGENTS.md`.
 
 #### P0 — Safety hardening (do before Phase 4 Docker deployment)
-- [ ] **5.1 Persistent audit log**
+- [ ] **5.1 Persistent audit log** **(gateway G0.4)**
   - The audit log currently lives only in memory (200 entries, `CoreManager.auditLog`). It is lost on restart, which also makes `qsys_rollback` impossible after a crash or redeploy.
   - Append every `WriteAuditEntry` to a JSONL file (`QSYS_AUDIT_LOG_PATH`, default `./data/audit.jsonl`) and reload the newest entries on startup. Add size-based rotation.
+  - Keep the entry's field names joinable with the gateway's `GatewayAuditEntry` (caller, Core, control, old value, new value).
   - *Done when:* a test restarts `CoreManager` and still rolls back a `batchId` written before the restart.
-- [ ] **5.2 HTTP transport authentication & DNS-rebinding protection**
+- [ ] **5.2 HTTP transport authentication & DNS-rebinding protection** **(gateway G0.1)**
   - `--http` currently has no authentication. It is only safe because it defaults to `127.0.0.1`, and Phase 4 Docker binds `0.0.0.0`.
   - Require `MCP_AUTH_TOKEN` (Bearer) whenever the host is not loopback, and refuse to start otherwise. Validate `Host` and `Origin` against an allowlist (`MCP_ALLOWED_HOSTS`). Compare tokens in constant time.
   - *Done when:* tests show a missing or bad token returns 401, a non-loopback bind without a token exits with a clear error, and a request with a foreign `Origin` is rejected.
-- [ ] **5.3 Shared security module (`src/security/`)**
+- [ ] **5.3 Shared security module (`src/security/`)** **(gateway G0.1)**
   - Consolidate the duplicated guards into one tested module:
     - the SSRF/IP classifier (`protocolTester.ts` in #2, `webhookMonitor.ts` in #3);
     - the sandboxed-path helpers (`QSYS_DOCS_DIR`, `QSYS_OUTPUT_DIR`, `QSYS_DESIGNS_DIR`, Dante presets);
     - the argv/option-injection validation (Dante, #7).
   - Pin the validated IP in `http.request` via a custom `lookup` to close the DNS-rebinding TOCTOU gap.
   - *Depends on:* #2, #3, #7 merged.
-- [ ] **5.4 Unified policy configuration** *(supersedes Phase 4 "Policy Engine & Guardrails")*
+- [ ] **5.4 Unified policy configuration** *(supersedes Phase 4 "Policy Engine & Guardrails")* **(gateway G3.1)**
   - Replace the scattered env flags (`QSYS_READ_ONLY`, `QSYS_ALLOW_DEVICE_TESTS`, `QSYS_ALLOW_UNMANAGED_WRITES`, `QSYS_PA_MIN_PRIORITY`, `QSYS_PA_ALLOW_EMERGENCY`, `QSYS_ALLOW_PRIVATE_*`, Dante write gate) with a `policy` block per Core in `cores.json` plus a global default. Support the profiles `read_only`, `safe_remediation` and `full_control`, a protected-component denylist, a `maxGainDb` cap, and the PA priority floor.
   - Keep the env vars as overrides for backwards compatibility.
+  - Use the same allowlist and value-limit schema as the support gateway (its G3.1), so policy for a site is defined once and enforced in both places.
   - Add a `qsys_get_policy` tool so agents can see what is allowed *before* attempting a write.
 - [ ] **5.5 Human confirmation for high-impact actions (MCP elicitation)**
   - Ask the user to confirm, via MCP `elicitation/create`, before:
@@ -155,14 +159,14 @@ These items come from the cross-PR review of #1–#9. By the time those PRs land
   - When the client does not support elicitation, fall back to an explicit `confirm: true` parameter.
 
 #### P1 — Operations
-- [ ] **5.6 Toolsets / tool profiles**
+- [ ] **5.6 Toolsets / tool profiles** **(gateway G1)**
   - Roughly 60 tools in one list hurts agent tool selection. Add `QSYS_TOOLSETS=core,diagnostics,setup,management,dante,pa,ui,plugins` (default: all).
   - Add a `read_only` profile that does not register write tools at all (rather than registering them and refusing at call time).
-- [ ] **5.7 Design drift detection**
+- [ ] **5.7 Design drift detection** **(gateway G2.2)**
   - `qsys_capture_baseline`: save the component inventory, control names/types/directions and selected values for a Core, as JSON on disk.
   - `qsys_diff_baseline`: report added or removed components, renamed Code Names, changed control sets, value drift and a `DesignCode` change (someone re-pushed the design).
   - Reuse the skeleton-contract format from #6.
-- [ ] **5.8 Scheduled health monitor & history**
+- [ ] **5.8 Scheduled health monitor & history** **(gateway G2.2)**
   - An in-process scheduler (`QSYS_HEALTH_INTERVAL`) runs `qsys_room_readiness_check` / `qsys_diagnose_system` per Core and keeps a bounded history (JSONL or SQLite).
   - New tools: `qsys_health_history` and `qsys_health_changes_since` ("what changed since yesterday?"), including trends such as amp temperature and idle meter levels.
   - Transitions feed the alert webhooks (#3).
@@ -173,7 +177,7 @@ These items come from the cross-PR review of #1–#9. By the time those PRs land
   - Output as Markdown and print-ready HTML, built from #6 (setup/commission), #7 (Dante), #9 (control map) and the Phase 2 discovery data.
 
 #### P2 — Quality, testing & release
-- [ ] **5.11 Mock Core fault scenarios & QRC record/replay**
+- [ ] **5.11 Mock Core fault scenarios & QRC record/replay** **(gateway G0.7)**
   - Named fault scenarios for the mock: amp over-temperature, NV-32-H PoE loss, redundant Core failover, plugin socket flapping, Dante clock loss.
   - A `--record` mode that captures real Core QRC traffic into fixtures so protocol behaviour can be regression-tested without hardware.
 - [ ] **5.12 Hardware verification of unconfirmed protocol assumptions**
@@ -192,3 +196,7 @@ These items come from the cross-PR review of #1–#9. By the time those PRs land
 - [ ] **5.15 Consume the unified AV network topology scan**
   - The scan itself (Dante mDNS, AES67 SAP, PTP, camera discovery, switch LLDP) now lives in `av-network-mcp` as `avnet_discover` (its ROADMAP N1.4).
   - Here: let `qsys_generate_setup_guide` (#6) accept that output merged with this repo's QDP results (#1). Keep the device shape compatible across both repos.
+- [ ] **5.16 Edge mode for the support gateway** **(gateway G0.6)**
+  - An optional mode in which this server, running on site (for example on the Phase 4 GB406 appliance), opens an **outbound** WebSocket to `qsys-support-gateway` and serves only the gateway's action catalog. The client opens no inbound ports.
+  - Per-site secret with scheduled rotation, reconnect with backoff, and the `read_only` toolset (5.6) by default.
+  - *Depends on:* the gateway's edge-link decision record (`docs/adr/0001-edge-link.md`, its G0.6), which also weighs a Q-SYS-Plugins connector plugin for sites with no on-site host.
