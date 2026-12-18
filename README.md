@@ -7,6 +7,8 @@ A Model Context Protocol (MCP) server for **Q-SYS Core** processors that enables
 
 See [`ROADMAP.md`](./ROADMAP.md) for the full architecture and upcoming phases (Core Manager REST API, QDP LAN discovery, Companion Dynamic Device Host, PARAPI, and Reflect).
 
+**Companion repo:** AV *network* tooling (Dante routing and diagnostics, AES67/PTP, multicast/IGMP, NETGEAR AV switches) lives in [`nomax12/av-network-mcp`](https://github.com/nomax12/av-network-mcp). Run both MCP servers side by side; this server stays focused on Q-SYS Cores. See that repo's `docs/MIGRATION.md` for what moved.
+
 ---
 
 ## Quick Start
