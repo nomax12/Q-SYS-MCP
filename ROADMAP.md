@@ -87,6 +87,11 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
   - `qsys_self_heal` (dry-run preview + live execution with verification), `qsys_room_readiness_check` (pre-meeting/daily sweep + optional snapshot recall), and `qsys_rollback` (1-click rollback by `batchId`, `auditId`, or last N writes).
 - [x] **Audio Signal-Path & Metering Diagnostics** *(Implemented)*
   - `qsys_trace_signal_path` samples meters, gain, mute, standby, and status via temporary ChangeGroups to pinpoint exactly where audio drops.
+- [x] **Guided Minimal-GUI Setup & Automated Commissioning** *(Implemented)*
+  - `qsys_generate_setup_guide` turns discovered network devices (QDP / AV LAN scan) and a room profile into a minimal step-by-step Q-SYS Designer GUI checklist (Inventory names, DSP skeleton blocks, pin wiring, Code Names, `Script Access: External`, and `.qplug`/Dynamic Device Host placement) plus a machine-readable component contract.
+  - `qsys_verify_skeleton` diffs the live running Core against the expected skeleton contract after **Save to Core & Run**, catching missing components, forgotten `Script Access` flags, name typos, and faulted Inventory devices.
+  - `qsys_commission_skeleton` applies baseline gain/mute/routing/snapshot commissioning settings (with `dryRun` preview, `maxGainDb` ceiling, and full audit-log rollback support) so the engineer only touches Designer once.
+  - Built-in **`guided_system_setup`** MCP Prompt orchestrating the end-to-end discover → guide → verify → commission flow.
 - [ ] **PARAPI (PA / Paging Remote API)**
   - Support `PA.PageSubmit`, `PA.ZoneStatusConfigure`, and zone/tag/priority inspection for paging systems.
 
