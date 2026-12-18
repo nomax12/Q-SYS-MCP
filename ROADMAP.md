@@ -62,6 +62,10 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 - [x] **Dual Transport & Offline Testing**
   - `stdio` transport (Claude Desktop, Cursor, Antigravity) and Streamable HTTP transport (`--http`, LAN/Docker/remote agents).
   - Built-in **Mock Q-SYS Core QRC Server** with realistic AV devices and injectable faults for full offline testing before hardware arrives.
+- [x] **UI Surface Discovery, Manifest Validation & QRWC Preflight**
+  - `qsys_export_control_map` — Classifies scriptable component controls into Q-SYS archetypes (`fader`, `knob`, `toggle`, `momentary`, `trigger`, `meter`, `combo`, `text`, `status`, `array`) and recommended bind modes (`position` vs `value`/`bool`/`string`), exporting a control map or starter logical-ID manifest.
+  - `qsys_validate_manifest` & `qsys_qrwc_preflight` — Validates manifests against live or emulated Cores (catching missing components, case mismatches, direction conflicts, and taper warnings) and checks QRWC readiness (`StatusGet`, `IsEmulator`, `Script Access`, and `/qrc-public-api/v0` WebSocket probe).
+  - Built-in resources (`qsys://docs/control-archetypes`, `qsys://docs/qrwc-wiring-guide`) and prompt (`discover_and_wire_qsys_ui`) for organization- and framework-agnostic UI wiring.
 
 ---
 

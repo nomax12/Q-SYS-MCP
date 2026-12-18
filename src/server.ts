@@ -4,6 +4,7 @@ import { registerCoreTools } from "./tools/coreTools.js";
 import { registerPluginToolsAndResources } from "./tools/pluginTools.js";
 import { registerManagementAndDiscoveryTools } from "./tools/managementTools.js";
 import { registerSetupTools } from "./tools/setupTools.js";
+import { registerUiDiscoveryToolsAndResources } from "./tools/uiDiscoveryTools.js";
 
 export const SERVER_NAME = "q-sys-mcp";
 export const SERVER_VERSION = "0.1.0";
@@ -21,6 +22,7 @@ export function createQsysMcpServer(manager: CoreManager): McpServer {
   registerManagementAndDiscoveryTools(server, manager);
   registerPluginToolsAndResources(server, manager);
   registerSetupTools(server, manager);
+  registerUiDiscoveryToolsAndResources(server, manager);
 
   return server;
 }
