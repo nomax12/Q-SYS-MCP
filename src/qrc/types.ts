@@ -197,7 +197,8 @@ export interface WriteAuditEntry {
     | "rollback"
     | "core_manager"
     | "dynamic_device"
-    | "protocol_test";
+    | "protocol_test"
+    | "pa_page";
   target: string;
   previousValue?: unknown;
   newValue: unknown;

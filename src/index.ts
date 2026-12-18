@@ -4,7 +4,14 @@ import crypto from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CoreManager } from "./qrc/manager.js";
-import { createQsysMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
+import { RoomRegistry } from "./rooms/roomRegistry.js";
+import { AlertWebhookManager } from "./alerts/webhookMonitor.js";
+import {
+  createQsysMcpServer,
+  type QsysMcpServerOptions,
+  SERVER_NAME,
+  SERVER_VERSION,
+} from "./server.js";
 
 interface CliOptions {
   http: boolean;
@@ -32,14 +39,19 @@ function parseArgs(argv: string[]): CliOptions {
   return opts;
 }
 
-async function startStdio(manager: CoreManager): Promise<void> {
-  const server = createQsysMcpServer(manager);
+async function startStdio(manager: CoreManager, serverOpts: QsysMcpServerOptions): Promise<void> {
+  const server = createQsysMcpServer(manager, serverOpts);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(`[${SERVER_NAME}] v${SERVER_VERSION} running on stdio`);
 }
 
-async function startHttp(manager: CoreManager, host: string, port: number): Promise<void> {
+async function startHttp(
+  manager: CoreManager,
+  serverOpts: QsysMcpServerOptions,
+  host: string,
+  port: number
+): Promise<void> {
   const sessions = new Map<string, StreamableHTTPServerTransport>();
 
   const httpServer = http.createServer(async (req, res) => {
@@ -87,7 +99,7 @@ async function startHttp(manager: CoreManager, host: string, port: number): Prom
           }
         };
 
-        const server = createQsysMcpServer(manager);
+        const server = createQsysMcpServer(manager, serverOpts);
         await server.connect(transport);
         await transport.handleRequest(req, res);
         return;
@@ -134,6 +146,10 @@ async function startHttp(manager: CoreManager, host: string, port: number): Prom
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const manager = new CoreManager();
+  const rooms = new RoomRegistry();
+  rooms.loadFromEnvironment();
+  const alerts = new AlertWebhookManager();
+  alerts.bindManager(manager);
 
   try {
     await manager.loadFromEnvironment();
@@ -141,10 +157,11 @@ async function main(): Promise<void> {
     console.error(`[${SERVER_NAME}] Warning: initial Core auto-connect failed: ${(err as Error).message}`);
   }
 
+  const serverOpts: QsysMcpServerOptions = { rooms, alerts };
   if (opts.http) {
-    await startHttp(manager, opts.host, opts.port);
+    await startHttp(manager, serverOpts, opts.host, opts.port);
   } else {
-    await startStdio(manager);
+    await startStdio(manager, serverOpts);
   }
 }
 

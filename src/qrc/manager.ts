@@ -7,6 +7,12 @@ export interface ManagedCore {
   client: QrcClient;
 }
 
+export type CoreRegisteredListener = (
+  coreId: string,
+  client: QrcClient,
+  config: CoreConfig
+) => void;
+
 /**
  * Manages multiple named Q-SYS Core QRC connections, safety guardrails, and write audit logs.
  */
@@ -14,6 +20,17 @@ export class CoreManager {
   private cores = new Map<string, ManagedCore>();
   private auditLog: WriteAuditEntry[] = [];
   private readonly maxAuditEntries = 200;
+  private registerListeners = new Set<CoreRegisteredListener>();
+
+  onCoreRegistered(listener: CoreRegisteredListener): () => void {
+    this.registerListeners.add(listener);
+    for (const { config, client } of this.cores.values()) {
+      listener(config.id, client, config);
+    }
+    return () => {
+      this.registerListeners.delete(listener);
+    };
+  }
 
   async loadFromEnvironment(): Promise<void> {
     const configPath = process.env.QSYS_CORES_CONFIG;
@@ -58,6 +75,11 @@ export class CoreManager {
     client.on("error", () => {});
 
     this.cores.set(config.id, { config, client });
+
+    // Notify listeners before connect() so unsolicited initial EngineStatus events are captured
+    for (const listener of this.registerListeners) {
+      listener(config.id, client, config);
+    }
 
     if (config.autoConnect !== false) {
       return client.connect();
