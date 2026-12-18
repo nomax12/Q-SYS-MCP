@@ -195,7 +195,9 @@ export interface WriteAuditEntry {
     | "load_snapshot"
     | "save_snapshot"
     | "rollback"
-    | "core_manager";
+    | "core_manager"
+    | "dynamic_device"
+    | "protocol_test";
   target: string;
   previousValue?: unknown;
   newValue: unknown;

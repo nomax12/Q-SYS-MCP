@@ -19,7 +19,7 @@ export function createQsysMcpServer(manager: CoreManager): McpServer {
 
   registerCoreTools(server, manager);
   registerManagementAndDiscoveryTools(server, manager);
-  registerPluginToolsAndResources(server);
+  registerPluginToolsAndResources(server, manager);
   registerSetupTools(server, manager);
 
   return server;

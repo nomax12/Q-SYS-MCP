@@ -2,33 +2,71 @@ import fs from "node:fs";
 import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { CoreManager } from "../qrc/manager.js";
 import { generateQplug, validateQplug } from "../plugins/qplugGenerator.js";
+import { fetchDeviceDocs, testDeviceProtocol } from "../plugins/protocolTester.js";
+import { generateDynamicHostQplug, manageDynamicDevice } from "../plugins/dynamicHost.js";
 
 const QSYS_PLUGIN_GUIDE = `# Q-SYS .qplug Authoring Guide (for AI Agents)
 
 When a user provides protocol documentation for a third-party AV device (display, projector, switcher, DSP, amplifier, camera, lighting controller, etc.), follow this workflow:
 
-1. **Extract Transport Details** from the vendor docs:
+1. **Fetch & Extract Transport Details** (use \`qsys_fetch_device_docs\` if given a URL or file path):
    - Protocol: \`tcp\`, \`udp\`, \`http\`, or \`serial\` (RS-232)
    - Default TCP/UDP/HTTP port (or serial baud rate)
    - Line ending (\`\\r\\n\`, \`\\r\`, \`\\n\`, or none)
    - Authentication (none, Bearer token, Basic auth, API key header)
    - Recommended polling/heartbeat interval
 
-2. **Extract Controls**:
-   - Map each documented command into a Q-SYS control:
-     - Power, Mute, Source Select -> \`Button\` (\`Toggle\` or \`Trigger\`)
-     - Volume, Gain, Brightness -> \`Knob\` (\`dB\`, \`Percent\`, \`Integer\`, \`Float\`)
-     - Status text, Lamp hours, Firmware -> \`Text\` or \`Indicator\`
-   - Include \`pollCommand\` and Lua \`responsePattern\` (with a capture group like \`PWR=(%d)\`) whenever the doc specifies query responses.
+2. **Test Live Against Hardware** (optional, recommended when device is on LAN):
+   - Call \`qsys_test_device_protocol\` to send documented commands directly to the device and verify your Lua \`responsePattern\` captures real replies.
 
-3. **Generate & Validate**:
-   - Call \`qsys_generate_qplug\` with the extracted spec (and optionally \`outputPath\` to save the \`.qplug\` file).
-   - Inspect any validation warnings from \`qsys_validate_qplug\`.
-   - Remind the user to drop the \`.qplug\` file into \`Documents/QSC/Q-Sys Designer/Plugins/\`, drag it into Q-SYS Designer, set **Script Access = External (or All)**, and push the design to the Core so the MCP server can monitor and control the new device!
+3. **Generate & Validate (or Deploy Live)**:
+   - Call \`qsys_generate_qplug\` to produce a standalone \`.qplug\` file (validated automatically).
+   - OR if the Core already runs the companion \`MCP_Dynamic_Host\` plugin (generated via \`qsys_generate_dynamic_host_qplug\`), call \`qsys_dynamic_device_manage\` to add and control the device **live** without redeploying the \`.qsys\` design!
 `;
 
-export function registerPluginToolsAndResources(server: McpServer): void {
+export function safeWritePath(outputPath: string, expectedExt = ".qplug"): string {
+  const baseOutDir = path.resolve(process.env.QSYS_OUTPUT_DIR ?? process.cwd());
+  const resolved = path.resolve(baseOutDir, outputPath);
+  if (!resolved.startsWith(baseOutDir + path.sep)) {
+    throw new Error(
+      `Access denied: outputPath "${outputPath}" must reside inside output directory "${baseOutDir}".`
+    );
+  }
+  if (path.extname(resolved).toLowerCase() !== expectedExt) {
+    throw new Error(
+      `Invalid output file extension "${path.extname(resolved) || "(none)"}". Expected "${expectedExt}".`
+    );
+  }
+
+  const realBase = fs.existsSync(baseOutDir) ? fs.realpathSync(baseOutDir) : baseOutDir;
+  let probeDir = path.dirname(resolved);
+  while (probeDir.length >= baseOutDir.length && !fs.existsSync(probeDir)) {
+    const parent = path.dirname(probeDir);
+    if (parent === probeDir) break;
+    probeDir = parent;
+  }
+  if (fs.existsSync(probeDir)) {
+    const realProbe = fs.realpathSync(probeDir);
+    if (realProbe !== realBase && !realProbe.startsWith(realBase + path.sep)) {
+      throw new Error(
+        `Access denied: symlink target "${realProbe}" escapes output directory "${realBase}".`
+      );
+    }
+  }
+  if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) {
+    const realTarget = fs.realpathSync(resolved);
+    if (!realTarget.startsWith(realBase + path.sep)) {
+      throw new Error(
+        `Access denied: existing outputPath symlink escapes "${realBase}".`
+      );
+    }
+  }
+  return resolved;
+}
+
+export function registerPluginToolsAndResources(server: McpServer, manager: CoreManager): void {
   // --- .qplug Generator Tool ---
   server.tool(
     "qsys_generate_qplug",
@@ -73,7 +111,7 @@ export function registerPluginToolsAndResources(server: McpServer): void {
       outputPath: z
         .string()
         .optional()
-        .describe("Optional file path to save the generated .qplug file on disk."),
+        .describe("Optional .qplug file path inside QSYS_OUTPUT_DIR (defaults to cwd) to save the generated plugin."),
     },
     async (args) => {
       try {
@@ -83,7 +121,7 @@ export function registerPluginToolsAndResources(server: McpServer): void {
 
         let savedTo: string | undefined;
         if (outputPath) {
-          const resolved = path.resolve(outputPath);
+          const resolved = safeWritePath(outputPath, ".qplug");
           fs.mkdirSync(path.dirname(resolved), { recursive: true });
           fs.writeFileSync(resolved, generated.source, "utf8");
           savedTo = resolved;
@@ -224,5 +262,187 @@ export function registerPluginToolsAndResources(server: McpServer): void {
         },
       ],
     })
+  );
+
+  // --- Live Device Protocol Tester ---
+  server.tool(
+    "qsys_test_device_protocol",
+    "WARNING: Sends live TCP, UDP, or HTTP/HTTPS commands directly to a third-party AV device on the LAN to test Lua responsePatterns against real hardware replies. Respects Core readOnly mode and QSYS_ALLOW_DEVICE_TESTS policy, and records every test in the audit log.",
+    {
+      coreId: z
+        .string()
+        .optional()
+        .describe("Optional connected Core ID whose readOnly policy and audit log apply."),
+      protocol: z.enum(["tcp", "udp", "http", "https"]).describe("Device transport protocol."),
+      host: z.string().describe("Target device IP address or hostname."),
+      port: z.number().int().min(1).max(65535).describe("Target device port."),
+      lineEnding: z.enum(["\\r\\n", "\\r", "\\n", ""]).optional().describe("Line ending for TCP/UDP commands."),
+      timeoutMs: z.number().int().min(200).max(15000).default(3000),
+      headers: z.record(z.string()).optional().describe("Optional HTTP headers (e.g. Authorization)."),
+      reuseConnection: z
+        .boolean()
+        .optional()
+        .describe("Reuse a single persistent TCP socket across commands in this test batch."),
+      commands: z
+        .array(
+          z.object({
+            name: z.string().describe("Label for this test command (e.g. 'QueryPower')."),
+            command: z.string().optional().describe("Raw command string for TCP/UDP."),
+            httpMethod: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
+            httpPath: z.string().optional(),
+            httpBody: z.string().optional(),
+            responsePattern: z.string().optional().describe("Optional Lua string.match pattern to verify against the response."),
+          })
+        )
+        .min(1),
+    },
+    async (args) => {
+      try {
+        if (process.env.QSYS_ALLOW_DEVICE_TESTS === "false") {
+          throw new Error(
+            "Live device protocol tests are disabled (QSYS_ALLOW_DEVICE_TESTS=false)."
+          );
+        }
+        if (args.coreId) {
+          const core = manager.resolveCore(args.coreId);
+          manager.assertWritable(core, "qsys_test_device_protocol");
+        } else if (
+          process.env.QSYS_ALLOW_DEVICE_TESTS !== "true" &&
+          (process.env.QSYS_READ_ONLY === "true" ||
+            manager.listCores().some((c) => c.readOnly))
+        ) {
+          throw new Error(
+            "Refusing live device protocol test while Core is in read-only mode (set QSYS_ALLOW_DEVICE_TESTS=true to override)."
+          );
+        }
+
+        const { coreId, ...testOptions } = args;
+        const report = await testDeviceProtocol(testOptions);
+        manager.recordAudit({
+          coreId: coreId ?? "device_tester",
+          action: "protocol_test",
+          target: `${args.protocol}://${args.host}:${args.port}`,
+          newValue: {
+            reuseConnection: Boolean(args.reuseConnection),
+            commands: args.commands.map((c) => c.name),
+          },
+        });
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
+        };
+      }
+    }
+  );
+
+  // --- Vendor Documentation Fetcher ---
+  server.tool(
+    "qsys_fetch_device_docs",
+    "Fetch third-party AV device protocol documentation from a URL (HTML cleaned to plain text, with SSRF protection) or a file inside QSYS_DOCS_DIR (defaults to ./docs) so an agent can extract commands and generate a .qplug.",
+    {
+      url: z.string().optional().describe("HTTP/HTTPS URL of the vendor API documentation."),
+      filePath: z
+        .string()
+        .optional()
+        .describe("Doc file path inside QSYS_DOCS_DIR (.md, .txt, .json, .html)."),
+      maxChars: z.number().int().min(500).max(100000).default(30000),
+    },
+    async (args) => {
+      try {
+        const doc = await fetchDeviceDocs(args);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(doc, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
+        };
+      }
+    }
+  );
+
+  // --- Companion Dynamic Device Host .qplug Generator ---
+  server.tool(
+    "qsys_generate_dynamic_host_qplug",
+    "Generate the reusable Q-SYS Companion 'Dynamic Device Host' .qplug plugin. Drop it into Q-SYS Designer once (Code Name = 'MCP_Dynamic_Host', Script Access = External/All) so q-sys-mcp can register and control new third-party IP devices live without redeploying the .qsys design.",
+    {
+      version: z.string().default("1.0.0.0"),
+      outputPath: z
+        .string()
+        .optional()
+        .describe("Optional .qplug path inside QSYS_OUTPUT_DIR (defaults to cwd) to save QSYS_MCP_Dynamic_Device_Host.qplug."),
+    },
+    async ({ version, outputPath }) => {
+      try {
+        const generated = generateDynamicHostQplug({ version });
+        const validation = validateQplug(generated.source);
+        let savedTo: string | undefined;
+        if (outputPath) {
+          const resolved = safeWritePath(outputPath, ".qplug");
+          fs.mkdirSync(path.dirname(resolved), { recursive: true });
+          fs.writeFileSync(resolved, generated.source, "utf8");
+          savedTo = resolved;
+        }
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ ...generated, savedTo, validation }, null, 2),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
+        };
+      }
+    }
+  );
+
+  // --- Live Dynamic Device Host Manager ---
+  server.tool(
+    "qsys_dynamic_device_manage",
+    "Add, update, remove, inspect, or send commands to third-party IP devices hosted live inside the companion MCP_Dynamic_Host plugin on a Q-SYS Core.",
+    {
+      coreId: z.string().optional().describe("ID of the connected Core (optional if only one Core is connected)."),
+      hostComponentName: z.string().default("MCP_Dynamic_Host").describe("Code Name of the Dynamic Device Host plugin in the running design."),
+      action: z.enum(["list", "upsert", "remove", "send_command", "get_statuses"]),
+      device: z
+        .object({
+          id: z.string(),
+          name: z.string(),
+          protocol: z.enum(["tcp", "udp", "http"]),
+          host: z.string(),
+          port: z.number().int().min(1).max(65535),
+          lineEnding: z.enum(["\\r\\n", "\\r", "\\n", ""]).optional(),
+          pollCommand: z.string().optional(),
+          pollIntervalSec: z.number().int().min(1).max(300).optional(),
+          commands: z.record(z.string()).optional(),
+        })
+        .optional(),
+      deviceId: z.string().optional().describe("Device ID for remove or send_command."),
+      command: z.string().optional().describe("Command payload for send_command."),
+      httpMethod: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
+      httpPath: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        const result = await manageDynamicDevice(manager, args);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
+        };
+      }
+    }
   );
 }
