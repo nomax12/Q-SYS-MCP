@@ -52,12 +52,21 @@ export interface QrcControlInfo {
   Direction?: string;
   Value?: number;
   String?: string;
+  Legend?: string;
   Position?: number;
   ValueMin?: number;
   ValueMax?: number;
   StringMin?: string;
   StringMax?: string;
   Choices?: string[];
+  Values?: number[];
+  Strings?: string[];
+  Positions?: number[];
+  Color?: string;
+  Indeterminate?: boolean;
+  Invisible?: boolean;
+  Disabled?: boolean;
+  CssClass?: string;
 }
 
 export interface QrcComponentControlsResult {
@@ -69,7 +78,17 @@ export interface QrcControlValue {
   Name: string;
   Value?: number;
   String?: string;
+  Legend?: string;
   Position?: number;
+  Choices?: string[];
+  Values?: number[];
+  Strings?: string[];
+  Positions?: number[];
+  Color?: string;
+  Indeterminate?: boolean;
+  Invisible?: boolean;
+  Disabled?: boolean;
+  CssClass?: string;
 }
 
 export interface QrcComponentGetResult {
@@ -77,20 +96,43 @@ export interface QrcComponentGetResult {
   Controls: QrcControlValue[];
 }
 
+export type QrcComponentSetResult = boolean | QrcComponentGetResult;
+
+export interface QrcTriggerResult<T = unknown> {
+  pressResult: T;
+  releaseResult?: T;
+  /** True when pulseMs === 0 (no release needed) or when the release write (Value: 0) succeeded. */
+  released: boolean;
+  /** Error message if the release write (and retry) failed, leaving the control potentially latched at 1. */
+  releaseError?: string;
+}
+
 export interface QrcComponentSetControl {
   Name: string;
   Value?: number | string | boolean;
   Position?: number;
   Ramp?: number;
+  Values?: number[];
+  Strings?: string[];
+  Positions?: number[];
 }
 
 export interface QrcChangeGroupChange {
   Component?: string;
   Name: string;
   String?: string;
+  Legend?: string;
   Value?: number;
   Position?: number;
   Choices?: string[];
+  Values?: number[];
+  Strings?: string[];
+  Positions?: number[];
+  Color?: string;
+  Indeterminate?: boolean;
+  Invisible?: boolean;
+  Disabled?: boolean;
+  CssClass?: string;
 }
 
 export interface QrcChangeGroupPollResult {
@@ -146,7 +188,14 @@ export interface WriteAuditEntry {
   batchId?: string;
   timestamp: string;
   coreId: string;
-  action: "set_control" | "set_component" | "load_snapshot" | "save_snapshot" | "rollback" | "core_manager";
+  action:
+    | "set_control"
+    | "set_component"
+    | "trigger_control"
+    | "load_snapshot"
+    | "save_snapshot"
+    | "rollback"
+    | "core_manager";
   target: string;
   previousValue?: unknown;
   newValue: unknown;

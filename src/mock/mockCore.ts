@@ -65,20 +65,62 @@ export class MockQsysCore {
   private seedDefaultDesign(withIssues: boolean): void {
     // 1. Main Gain component (healthy, with RMS meter)
     this.addComponent("Main_Gain", "gain", [
-      { Name: "gain", Type: "Float", Value: -12, String: "-12.0dB", Position: 0.7, ValueMin: -100, ValueMax: 20 },
-      { Name: "mute", Type: "Boolean", Value: 0, String: "unmuted", Position: 0 },
-      { Name: "rms.meter", Type: "Float", Value: -18, String: "-18.0dB" },
-      { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "OK" },
+      {
+        Name: "gain",
+        Type: "Float",
+        Direction: "Read/Write",
+        Value: -12,
+        String: "-12.0dB",
+        Legend: "-12.0 dB",
+        Position: 0.7,
+        ValueMin: -100,
+        ValueMax: 20,
+      },
+      {
+        Name: "mute",
+        Type: "Boolean",
+        Direction: "Read/Write",
+        Value: 0,
+        String: "unmuted",
+        Position: 0,
+      },
+      {
+        Name: "rms.meter",
+        Type: "Float",
+        Direction: "Read Only",
+        Value: -18,
+        String: "-18.0dB",
+        Legend: "-18.0 dB",
+      },
+      {
+        Name: "status",
+        Type: "Status",
+        Direction: "Read Only",
+        Value: QsysStatusCode.OK,
+        String: "OK",
+      },
     ]);
 
     // 2. Network Amplifier (in Standby if withIssues)
     this.addComponent("Amp_CXQ_4K4", "amplifier_cxq", [
-      { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "OK" },
-      { Name: "standby", Type: "Boolean", Value: withIssues ? 1 : 0, String: withIssues ? "standby" : "active" },
-      { Name: "temperature", Type: "Float", Value: 42, String: "42°C" },
-      { Name: "ch1.mute", Type: "Boolean", Value: 0, String: "unmuted" },
-      { Name: "ch1.clip", Type: "Boolean", Value: 0, String: "false" },
-      { Name: "ch1.meter", Type: "Float", Value: withIssues ? -100 : -16, String: withIssues ? "-100.0dB" : "-16.0dB" },
+      { Name: "status", Type: "Status", Direction: "Read Only", Value: QsysStatusCode.OK, String: "OK" },
+      {
+        Name: "standby",
+        Type: "Boolean",
+        Direction: "Read/Write",
+        Value: withIssues ? 1 : 0,
+        String: withIssues ? "standby" : "active",
+      },
+      { Name: "temperature", Type: "Float", Direction: "Read Only", Value: 42, String: "42°C" },
+      { Name: "ch1.mute", Type: "Boolean", Direction: "Read/Write", Value: 0, String: "unmuted" },
+      { Name: "ch1.clip", Type: "Boolean", Direction: "Read Only", Value: 0, String: "false" },
+      {
+        Name: "ch1.meter",
+        Type: "Float",
+        Direction: "Read Only",
+        Value: withIssues ? -100 : -16,
+        String: withIssues ? "-100.0dB" : "-16.0dB",
+      },
     ]);
 
     // 3. NV-32-H Video Endpoint (Missing if withIssues)
@@ -86,34 +128,60 @@ export class MockQsysCore {
       {
         Name: "status",
         Type: "Status",
+        Direction: "Read Only",
         Value: withIssues ? QsysStatusCode.Missing : QsysStatusCode.OK,
         String: withIssues ? "Missing - No QDP response (check PoE++)" : "OK",
       },
-      { Name: "hdmi.in.1.active", Type: "Boolean", Value: withIssues ? 0 : 1, String: withIssues ? "false" : "true" },
+      {
+        Name: "hdmi.in.1.active",
+        Type: "Boolean",
+        Direction: "Read Only",
+        Value: withIssues ? 0 : 1,
+        String: withIssues ? "false" : "true",
+      },
     ]);
 
     // 4. Third-party Display Plugin (healthy, supports Reconnect trigger)
     this.addComponent("Display_Sony_BRAVIA", "plugin_sony_bravia", [
-      { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "Connected" },
-      { Name: "Reconnect", Type: "Trigger", Value: 0, String: "" },
-      { Name: "Power", Type: "Boolean", Value: 1, String: "true" },
-      { Name: "Input", Type: "Text", Value: 0, String: "HDMI 1" },
+      { Name: "status", Type: "Status", Direction: "Read Only", Value: QsysStatusCode.OK, String: "Connected" },
+      { Name: "Reconnect", Type: "Trigger", Direction: "Write Only", Value: 0, String: "" },
+      { Name: "Power", Type: "Boolean", Direction: "Read/Write", Value: 1, String: "true" },
+      {
+        Name: "Input",
+        Type: "Text",
+        Direction: "Read/Write",
+        Value: 0,
+        String: "HDMI 1",
+        Choices: ["HDMI 1", "HDMI 2", "USB-C"],
+      },
     ]);
 
     // Top-level Named Controls
     this.namedControls.set("RoomVolume", {
       Name: "RoomVolume",
       Type: "Float",
+      Direction: "Read/Write",
       Value: -15,
       String: "-15.0dB",
+      Legend: "-15.0 dB",
       Position: 0.65,
+      ValueMin: -100,
+      ValueMax: 20,
     });
     this.namedControls.set("SystemMute", {
       Name: "SystemMute",
       Type: "Boolean",
+      Direction: "Read/Write",
       Value: 0,
       String: "unmuted",
       Position: 0,
+    });
+    this.namedControls.set("SystemReset", {
+      Name: "SystemReset",
+      Type: "Trigger",
+      Direction: "Write Only",
+      Value: 0,
+      String: "",
     });
 
     if (withIssues) {
@@ -143,9 +211,13 @@ export class MockQsysCore {
 
     if (typeof value === "boolean") {
       ctrl.Value = value ? 1 : 0;
+      ctrl.Position = value ? 1 : 0;
       ctrl.String = value ? "true" : "false";
     } else if (typeof value === "number") {
       ctrl.Value = value;
+      if (ctrl.ValueMin !== undefined && ctrl.ValueMax !== undefined && ctrl.ValueMax > ctrl.ValueMin) {
+        ctrl.Position = Math.max(0, Math.min(1, (value - ctrl.ValueMin) / (ctrl.ValueMax - ctrl.ValueMin)));
+      }
       if (controlName === "standby") {
         ctrl.String = value ? "standby" : "active";
         // Simulate amp output meter waking up when standby turns off
@@ -158,6 +230,9 @@ export class MockQsysCore {
         ctrl.String = value ? "muted" : "unmuted";
       } else if (controlName === "status") {
         ctrl.String = QSYS_STATUS_LABELS[value] ?? `Code ${value}`;
+      } else if (ctrl.Legend !== undefined && /dB$/i.test(ctrl.Legend)) {
+        ctrl.String = `${value.toFixed(1)}dB`;
+        ctrl.Legend = `${value.toFixed(1)} dB`;
       } else {
         ctrl.String = String(value);
       }
@@ -180,6 +255,34 @@ export class MockQsysCore {
       if (clipCtrl && clipCtrl.Value === 1) {
         clipCtrl.Value = 0;
         clipCtrl.String = "false";
+      }
+    }
+
+    for (const cg of this.changeGroups.values()) {
+      cg.dirty = true;
+    }
+  }
+
+  setComponentControlPosition(componentName: string, controlName: string, position: number): void {
+    const comp = this.components.get(componentName);
+    if (!comp) throw new Error(`Unknown component: ${componentName}`);
+    const ctrl = comp.controls.get(controlName);
+    if (!ctrl) throw new Error(`Unknown control: ${componentName}.${controlName}`);
+
+    const clamped = Math.max(0, Math.min(1, position));
+    ctrl.Position = clamped;
+
+    if (ctrl.Type === "Boolean") {
+      ctrl.Value = clamped >= 0.5 ? 1 : 0;
+      ctrl.String = clamped >= 0.5 ? "true" : "false";
+    } else if (ctrl.ValueMin !== undefined && ctrl.ValueMax !== undefined && ctrl.ValueMax > ctrl.ValueMin) {
+      const interpolated = Number((ctrl.ValueMin + clamped * (ctrl.ValueMax - ctrl.ValueMin)).toFixed(2));
+      ctrl.Value = interpolated;
+      if (ctrl.Legend !== undefined && /dB$/i.test(ctrl.Legend)) {
+        ctrl.String = `${interpolated.toFixed(1)}dB`;
+        ctrl.Legend = `${interpolated.toFixed(1)} dB`;
+      } else {
+        ctrl.String = String(interpolated);
       }
     }
 
@@ -316,13 +419,34 @@ export class MockQsysCore {
         case "Component.Set": {
           const p = req.params as {
             Name: string;
-            Controls: Array<{ Name: string; Value?: number | string | boolean }>;
+            ResponseValues?: boolean;
+            Controls: Array<{
+              Name: string;
+              Value?: number | string | boolean;
+              Position?: number;
+            }>;
           };
+          const comp = this.components.get(p.Name);
+          if (!comp) return fail(3, `Component "${p.Name}" not found`);
+
           for (const c of p.Controls) {
             if (c.Value !== undefined) {
               this.setComponentControlValue(p.Name, c.Name, c.Value);
             }
+            if (c.Position !== undefined) {
+              this.setComponentControlPosition(p.Name, c.Name, c.Position);
+            }
           }
+
+          if (p.ResponseValues === true) {
+            const out = p.Controls.map((c) => {
+              const found = comp.controls.get(c.Name);
+              if (!found) throw new Error(`Control "${c.Name}" not found in "${p.Name}"`);
+              return { ...found };
+            });
+            return reply({ Name: p.Name, Controls: out });
+          }
+
           return reply(true);
         }
 
@@ -343,8 +467,16 @@ export class MockQsysCore {
           if (typeof p.Value === "number") {
             found.Value = p.Value;
             found.String = `${p.Value}`;
+            if (found.ValueMin !== undefined && found.ValueMax !== undefined && found.ValueMax > found.ValueMin) {
+              found.Position = Math.max(0, Math.min(1, (p.Value - found.ValueMin) / (found.ValueMax - found.ValueMin)));
+            }
+            if (found.Legend !== undefined && /dB$/i.test(found.Legend)) {
+              found.String = `${p.Value.toFixed(1)}dB`;
+              found.Legend = `${p.Value.toFixed(1)} dB`;
+            }
           } else if (typeof p.Value === "boolean") {
             found.Value = p.Value ? 1 : 0;
+            found.Position = p.Value ? 1 : 0;
             found.String = p.Value ? "true" : "false";
           } else {
             found.String = p.Value;
@@ -405,19 +537,43 @@ export class MockQsysCore {
           const cg = this.changeGroups.get(p.Id);
           if (!cg) return fail(5, `ChangeGroup "${p.Id}" not found`);
           const changes: Array<Record<string, unknown>> = [];
+          const pickFields = (ctrl: QrcControlInfo): Record<string, unknown> => {
+            const entry: Record<string, unknown> = {
+              Name: ctrl.Name,
+              Value: ctrl.Value,
+              String: ctrl.String,
+            };
+            const optionalKeys = [
+              "Position",
+              "Legend",
+              "Choices",
+              "Values",
+              "Strings",
+              "Positions",
+              "Disabled",
+              "Invisible",
+              "Indeterminate",
+              "Color",
+              "CssClass",
+            ] as const;
+            for (const key of optionalKeys) {
+              if (ctrl[key] !== undefined) {
+                entry[key] = ctrl[key];
+              }
+            }
+            return entry;
+          };
           if (cg.dirty) {
             for (const name of cg.controls) {
               const ctrl = this.namedControls.get(name);
-              if (ctrl) changes.push({ Name: ctrl.Name, Value: ctrl.Value, String: ctrl.String });
+              if (ctrl) changes.push(pickFields(ctrl));
             }
             for (const ref of cg.componentControls) {
               const ctrl = this.components.get(ref.component)?.controls.get(ref.control);
               if (ctrl) {
                 changes.push({
                   Component: ref.component,
-                  Name: ctrl.Name,
-                  Value: ctrl.Value,
-                  String: ctrl.String,
+                  ...pickFields(ctrl),
                 });
               }
             }
