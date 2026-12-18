@@ -9,6 +9,8 @@ See [`ROADMAP.md`](./ROADMAP.md) for the full architecture and upcoming phases (
 
 **Companion repo:** AV *network* tooling (Dante routing and diagnostics, AES67/PTP, multicast/IGMP, NETGEAR AV switches) lives in [`nomax12/av-network-mcp`](https://github.com/nomax12/av-network-mcp). Run both MCP servers side by side; this server stays focused on Q-SYS Cores. See that repo's `docs/MIGRATION.md` for what moved.
 
+**Support gateway:** to give clients agentic support from a helpdesk or support portal, put [`nomax12/qsys-support-gateway`](https://github.com/nomax12/qsys-support-gateway) in front of this server. The gateway signs callers in, maps each ticket's organization to its Core, enforces permission tiers and approvals, and audits every call. A support agent talks only to the gateway, never to this server directly.
+
 ---
 
 ## Quick Start
