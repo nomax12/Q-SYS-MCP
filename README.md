@@ -93,3 +93,20 @@ npm run mock-core
 - **Multi-NIC hosts**: Pass `interfaceAddress` (your AV/Q-LAN NIC IP) to `qsys_discover_lan_devices` so multicast joins the right interface.
 - **Docker**: UDP multicast reception requires `network_mode: host`.
 - **Same host as Q-SYS Designer**: Binding UDP port `2467` alongside Q-SYS Designer can conflict or split packets on Windows; Linux handles `reuseAddr` more cleanly.
+
+---
+
+## Q-SYS agentic suite
+
+Four repos that together give AI agents the tools to build, manage and support a Q-SYS environment. They share the GitHub topic [`qsys-agentic-suite`](https://github.com/topics/qsys-agentic-suite).
+
+| Repo | What it does |
+|---|---|
+| [`Q-SYS-MCP`](https://github.com/nomax12/Q-SYS-MCP) | MCP server for Q-SYS Cores: monitoring, diagnosis, safe remediation with rollback, and `.qplug` plugin authoring |
+| [`av-network-mcp`](https://github.com/nomax12/av-network-mcp) | MCP server for the AV network: Dante, AES67/PTP, multicast/IGMP and NETGEAR AV switches |
+| [`qsys-support-gateway`](https://github.com/nomax12/qsys-support-gateway) | Multi-tenant gateway for agentic helpdesk support (Freshservice first): sign-in, tenant mapping, permission tiers, approvals and audit |
+| [`Q-SYS-Plugins`](https://github.com/nomax12/Q-SYS-Plugins) | Q-SYS Designer `.qplug` plugins for third-party devices, and the planned gateway connector plugin |
+
+## License
+
+[MIT](./LICENSE) © 2026 Noah Maxwell
