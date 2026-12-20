@@ -187,6 +187,10 @@ export interface WriteAuditEntry {
   id: string;
   batchId?: string;
   timestamp: string;
+  /** Optional caller identifier, joinable with qsys-support-gateway GatewayAuditEntry.caller. */
+  caller?: string;
+  /** Optional support ticket ID, joinable with GatewayAuditEntry.ticketId. */
+  ticketId?: string;
   coreId: string;
   action:
     | "set_control"
@@ -200,7 +204,13 @@ export interface WriteAuditEntry {
     | "protocol_test"
     | "pa_page";
   target: string;
+  /** Control or target name, joinable with GatewayAuditEntry.control (defaults to target). */
+  control?: string;
   previousValue?: unknown;
+  /** Previous value alias, joinable with GatewayAuditEntry.oldValue (defaults to previousValue). */
+  oldValue?: unknown;
   newValue: unknown;
   rolledBack?: boolean;
+  /** On rollback entries, the audit entry ID that was reverted so rolledBack state survives restarts. */
+  rolledBackAuditId?: string;
 }

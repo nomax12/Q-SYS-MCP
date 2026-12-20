@@ -145,7 +145,10 @@ async function startHttp(
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
-  const manager = new CoreManager();
+  const manager = new CoreManager({
+    auditLogPath: process.env.QSYS_AUDIT_LOG_PATH || "./data/audit.jsonl",
+    defaultCaller: process.env.QSYS_CALLER_ID || undefined,
+  });
   const rooms = new RoomRegistry();
   rooms.loadFromEnvironment();
   const alerts = new AlertWebhookManager();
