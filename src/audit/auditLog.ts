@@ -1,8 +1,11 @@
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -41,6 +44,22 @@ export class PersistentAuditLog {
     this.maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
     this.keep = Math.max(1, options.keep ?? 5);
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    this.ensureTrailingNewline();
+  }
+
+  private ensureTrailingNewline(): void {
+    const size = this.currentSize();
+    if (size === 0) return;
+    const fd = openSync(this.path, "r");
+    try {
+      const buf = Buffer.alloc(1);
+      const bytesRead = readSync(fd, buf, 0, 1, size - 1);
+      if (bytesRead === 1 && buf[0] !== 0x0a) {
+        appendFileSync(this.path, "\n", { encoding: "utf8", mode: 0o600 });
+      }
+    } finally {
+      closeSync(fd);
+    }
   }
 
   append(entry: WriteAuditEntry): void {

@@ -5,10 +5,11 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersistentAuditLog, REDACTED, redact } from "../src/audit/auditLog.js";
 import { runSelfHeal } from "../src/diagnostics/selfHeal.js";
 import { MockQsysCore } from "../src/mock/mockCore.js";
@@ -86,16 +87,50 @@ describe("PersistentAuditLog", () => {
     ]);
   });
 
-  it("skips malformed lines without crashing startup", () => {
+  it("skips malformed lines and repairs an unterminated trailing partial line on startup", () => {
     const auditPath = join(makeTempDir(), "audit.jsonl");
-    const log = new PersistentAuditLog({ path: auditPath });
+    const first = new PersistentAuditLog({ path: auditPath });
+    first.append(sampleEntry(1));
+    // Simulate a crash mid-write leaving a partial line with no trailing newline
+    appendFileSync(auditPath, '{"id":"audit-0002","truncated":', "utf8");
 
-    log.append(sampleEntry(1));
-    appendFileSync(auditPath, '{"id":"audit-0002","truncated":\n', "utf8");
-    log.append(sampleEntry(3));
+    // Reopening appends a newline before the next record so entry 3 is not glued to the partial line
+    const reopened = new PersistentAuditLog({ path: auditPath });
+    reopened.append(sampleEntry(3));
 
-    const recent = log.readRecent(10);
+    const recent = reopened.readRecent(10);
     expect(recent.map((e) => e.id)).toEqual(["audit-0001", "audit-0003"]);
+  });
+
+  it("falls back to in-memory audit log when auditLogFallbackToMemory is true and path is unwritable, but throws when strict", () => {
+    // Use a regular file as the parent directory so mkdirSync deterministically fails (ENOTDIR/EEXIST)
+    const blocker = join(makeTempDir(), "not-a-dir");
+    writeFileSync(blocker, "file", "utf8");
+    const unwritablePath = join(blocker, "audit.jsonl");
+
+    const warnSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallbackManager = new CoreManager({
+        auditLogPath: unwritablePath,
+        auditLogFallbackToMemory: true,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatch(/falling back to in-memory audit log/i);
+
+      fallbackManager.recordAudit({
+        coreId: "c1",
+        action: "set_control",
+        target: "MainMute",
+        previousValue: { Value: 0 },
+        newValue: 1,
+      });
+      expect(fallbackManager.getAuditLog("c1")).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    // When explicit persistence is requested (fallback disabled), constructor throws
+    expect(() => new CoreManager({ auditLogPath: unwritablePath })).toThrow();
   });
 
   it("redacts secret-looking fields at any depth before persisting", () => {

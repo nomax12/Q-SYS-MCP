@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { PersistentAuditLog, type AuditLogOptions } from "../audit/auditLog.js";
 import { QrcClient } from "./client.js";
 import type { CoreConfig, QrcEngineStatus, WriteAuditEntry } from "./types.js";
@@ -11,6 +13,12 @@ export interface ManagedCore {
 export interface CoreManagerOptions {
   /** Optional path to a JSONL file for persisting write audit entries across restarts. */
   auditLogPath?: string;
+  /**
+   * When true, if opening/creating `auditLogPath` fails (for example in a read-only
+   * environment when using the default path), log a warning to stderr and continue
+   * with an in-memory audit log instead of throwing. Default false.
+   */
+  auditLogFallbackToMemory?: boolean;
   /** Maximum bytes per audit log file before rotating (default 10 MiB). */
   auditMaxBytes?: number;
   /** Number of rotated audit log files to retain (default 5). */
@@ -19,6 +27,11 @@ export interface CoreManagerOptions {
   maxAuditEntries?: number;
   /** Optional default caller identifier recorded on audit entries. */
   defaultCaller?: string;
+}
+
+/** Per-user default audit log path that does not depend on the current working directory. */
+export function defaultAuditLogPath(): string {
+  return join(homedir(), ".q-sys-mcp", "audit.jsonl");
 }
 
 export type CoreRegisteredListener = (
@@ -44,11 +57,22 @@ export class CoreManager {
     this.maxAuditEntries = Math.max(1, options?.maxAuditEntries ?? 200);
     this.defaultCaller = options?.defaultCaller;
     if (options?.auditLogPath) {
-      this.configureAuditLog({
-        path: options.auditLogPath,
-        maxBytes: options.auditMaxBytes,
-        keep: options.auditKeepFiles,
-      });
+      try {
+        this.configureAuditLog({
+          path: options.auditLogPath,
+          maxBytes: options.auditMaxBytes,
+          keep: options.auditKeepFiles,
+        });
+      } catch (err) {
+        if (options.auditLogFallbackToMemory) {
+          this.persistentAudit = undefined;
+          console.error(
+            `[q-sys-mcp] Warning: could not initialize persistent audit log at ${options.auditLogPath} (${(err as Error).message}); falling back to in-memory audit log.`
+          );
+        } else {
+          throw err;
+        }
+      }
     }
   }
 
