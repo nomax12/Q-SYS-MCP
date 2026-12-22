@@ -119,7 +119,12 @@ export class CoreManager {
     };
   }
 
-  async loadFromEnvironment(): Promise<void> {
+  /**
+   * Registers every configured Core and connects to them all at once, so a Core that is
+   * offline neither hides nor delays the others. Returns the Cores that failed to connect;
+   * they stay registered and show as disconnected.
+   */
+  async loadFromEnvironment(): Promise<Array<{ coreId: string; error: string }>> {
     if (!this.persistentAudit && process.env.QSYS_AUDIT_LOG_PATH) {
       this.configureAuditLog({ path: process.env.QSYS_AUDIT_LOG_PATH });
     }
@@ -128,25 +133,36 @@ export class CoreManager {
     if (configPath && fs.existsSync(configPath)) {
       const raw = fs.readFileSync(configPath, "utf8");
       const parsed = JSON.parse(raw) as { cores?: CoreConfig[] };
-      for (const cfg of parsed.cores ?? []) {
-        await this.registerCore(cfg);
-      }
-      return;
+      return this.registerAll(parsed.cores ?? []);
     }
 
     const host = process.env.QSYS_HOST;
     if (host) {
-      await this.registerCore({
-        id: process.env.QSYS_CORE_ID ?? "default",
-        host,
-        port: process.env.QSYS_PORT ? Number(process.env.QSYS_PORT) : 1710,
-        username: process.env.QSYS_USERNAME || undefined,
-        password: process.env.QSYS_PASSWORD || undefined,
-        autoConnect: process.env.QSYS_AUTO_CONNECT !== "false",
-        readOnly: process.env.QSYS_READ_ONLY === "true",
-        maxGainDb: process.env.QSYS_MAX_GAIN_DB ? Number(process.env.QSYS_MAX_GAIN_DB) : undefined,
-      });
+      return this.registerAll([
+        {
+          id: process.env.QSYS_CORE_ID ?? "default",
+          host,
+          port: process.env.QSYS_PORT ? Number(process.env.QSYS_PORT) : 1710,
+          username: process.env.QSYS_USERNAME || undefined,
+          password: process.env.QSYS_PASSWORD || undefined,
+          autoConnect: process.env.QSYS_AUTO_CONNECT !== "false",
+          readOnly: process.env.QSYS_READ_ONLY === "true",
+          maxGainDb: process.env.QSYS_MAX_GAIN_DB ? Number(process.env.QSYS_MAX_GAIN_DB) : undefined,
+        },
+      ]);
     }
+    return [];
+  }
+
+  private async registerAll(configs: CoreConfig[]): Promise<Array<{ coreId: string; error: string }>> {
+    // The last entry for an ID wins. Registering both would race two connections for one ID.
+    const unique = [...new Map(configs.map((cfg) => [cfg.id, cfg])).values()];
+    const results = await Promise.allSettled(unique.map((cfg) => this.registerCore(cfg)));
+    return results.flatMap((result, i) =>
+      result.status === "rejected"
+        ? [{ coreId: unique[i]!.id, error: (result.reason as Error).message }]
+        : []
+    );
   }
 
   async registerCore(config: CoreConfig): Promise<QrcEngineStatus | null> {

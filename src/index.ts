@@ -157,9 +157,11 @@ async function main(): Promise<void> {
   alerts.bindManager(manager);
 
   try {
-    await manager.loadFromEnvironment();
+    for (const { coreId, error } of await manager.loadFromEnvironment()) {
+      console.error(`[${SERVER_NAME}] Warning: could not connect to Core "${coreId}": ${error}`);
+    }
   } catch (err) {
-    console.error(`[${SERVER_NAME}] Warning: initial Core auto-connect failed: ${(err as Error).message}`);
+    console.error(`[${SERVER_NAME}] Warning: could not load the Core configuration: ${(err as Error).message}`);
   }
 
   const serverOpts: QsysMcpServerOptions = { rooms, alerts };
