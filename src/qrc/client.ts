@@ -49,6 +49,7 @@ export class QrcClient extends EventEmitter {
   private connected = false;
   private nextId = 1;
   private rxBuffer = Buffer.alloc(0);
+  private framesReceived = 0;
   private pending = new Map<number, PendingRequest>();
   private keepAliveTimer: NodeJS.Timeout | null = null;
   private _lastEngineStatus: QrcEngineStatus | null = null;
@@ -88,6 +89,8 @@ export class QrcClient extends EventEmitter {
       this.socket = socket;
 
       const onConnectError = (err: Error) => {
+        // Left running, this timer would later drop the socket of a newer attempt.
+        clearTimeout(connectTimer);
         socket.destroy();
         this.socket = null;
         reject(new Error(`Failed to connect to Q-SYS Core at ${this.host}:${this.port}: ${err.message}`));
@@ -105,18 +108,18 @@ export class QrcClient extends EventEmitter {
         clearTimeout(connectTimer);
         socket.removeListener("error", onConnectError);
         this.connected = true;
+        this.rxBuffer = Buffer.alloc(0);
         this.attachSocketListeners(socket);
         this.startKeepAlive();
         resolve();
       });
     });
 
-    if (this.username) {
-      await this.logon(this.username, this.password ?? "");
-    }
-
     // Fetch current engine status right away (also verifies auth succeeded)
     try {
+      if (this.username) {
+        await this.logon(this.username, this.password ?? "");
+      }
       const status = await this.getStatus();
       this.recordEngineStatus(status);
       return status;
@@ -155,6 +158,8 @@ export class QrcClient extends EventEmitter {
     });
 
     socket.on("close", () => {
+      // A newer connection may already have replaced this one.
+      if (this.socket !== null && this.socket !== socket) return;
       this.stopKeepAlive();
       this.connected = false;
       this.socket = null;
@@ -176,6 +181,7 @@ export class QrcClient extends EventEmitter {
   }
 
   private handleFrame(frame: string): void {
+    this.framesReceived++;
     let msg: QrcJsonRpcResponse;
     try {
       msg = JSON.parse(frame) as QrcJsonRpcResponse;
@@ -226,8 +232,12 @@ export class QrcClient extends EventEmitter {
     if (this.keepAliveIntervalMs <= 0) return;
     this.keepAliveTimer = setInterval(() => {
       if (!this.isConnected) return;
+      const socket = this.socket;
+      const before = this.framesReceived;
       this.noOp().catch(() => {
-        // Ignore transient keep-alive error; close event will handle socket drop
+        // A Core that lost power never closes the socket. If nothing at all came back, drop it
+        // so the close event fires now instead of when TCP gives up many minutes later.
+        if (this.socket === socket && this.framesReceived === before) socket?.destroy();
       });
     }, this.keepAliveIntervalMs);
     this.keepAliveTimer.unref();

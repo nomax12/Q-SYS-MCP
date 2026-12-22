@@ -27,6 +27,10 @@ export interface CoreManagerOptions {
   maxAuditEntries?: number;
   /** Optional default caller identifier recorded on audit entries. */
   defaultCaller?: string;
+  /** Delay before the first reconnect attempt (default 2 s). It doubles after each failure. */
+  reconnectMinMs?: number;
+  /** Longest delay between reconnect attempts (default 60 s). */
+  reconnectMaxMs?: number;
 }
 
 /** Per-user default audit log path that does not depend on the current working directory. */
@@ -52,10 +56,16 @@ export class CoreManager {
   private readonly defaultCaller?: string;
   private persistentAudit?: PersistentAuditLog;
   private registerListeners = new Set<CoreRegisteredListener>();
+  /** Connections to bring back when they drop, with the state of the current outage. */
+  private readonly supervised = new Map<QrcClient, { delayMs: number; busy: boolean; timer?: NodeJS.Timeout }>();
+  private readonly reconnectMinMs: number;
+  private readonly reconnectMaxMs: number;
 
   constructor(options?: CoreManagerOptions) {
     this.maxAuditEntries = Math.max(1, options?.maxAuditEntries ?? 200);
     this.defaultCaller = options?.defaultCaller;
+    this.reconnectMinMs = options?.reconnectMinMs ?? 2_000;
+    this.reconnectMaxMs = options?.reconnectMaxMs ?? 60_000;
     if (options?.auditLogPath) {
       try {
         this.configureAuditLog({
@@ -122,7 +132,7 @@ export class CoreManager {
   /**
    * Registers every configured Core and connects to them all at once, so a Core that is
    * offline neither hides nor delays the others. Returns the Cores that failed to connect;
-   * they stay registered and show as disconnected.
+   * they stay registered and are retried in the background.
    */
   async loadFromEnvironment(): Promise<Array<{ coreId: string; error: string }>> {
     if (!this.persistentAudit && process.env.QSYS_AUDIT_LOG_PATH) {
@@ -158,6 +168,12 @@ export class CoreManager {
     // The last entry for an ID wins. Registering both would race two connections for one ID.
     const unique = [...new Map(configs.map((cfg) => [cfg.id, cfg])).values()];
     const results = await Promise.allSettled(unique.map((cfg) => this.registerCore(cfg)));
+    results.forEach((result, i) => {
+      // A Core in the config file is meant to be there, so keep trying one that was offline.
+      const { id } = unique[i]!;
+      const client = this.cores.get(id)?.client;
+      if (result.status === "rejected" && client) this.superviseCore(id, client);
+    });
     return results.flatMap((result, i) =>
       result.status === "rejected"
         ? [{ coreId: unique[i]!.id, error: (result.reason as Error).message }]
@@ -168,6 +184,7 @@ export class CoreManager {
   async registerCore(config: CoreConfig): Promise<QrcEngineStatus | null> {
     const existing = this.cores.get(config.id);
     if (existing) {
+      this.unsupervise(existing.client);
       await existing.client.disconnect();
     }
 
@@ -189,9 +206,60 @@ export class CoreManager {
     }
 
     if (config.autoConnect !== false) {
-      return client.connect();
+      const status = await client.connect();
+      // Removed or replaced while it was connecting.
+      if (this.cores.get(config.id)?.client === client) this.superviseCore(config.id, client);
+      else await client.disconnect();
+      return status;
     }
     return null;
+  }
+
+  /**
+   * Reconnects this Core whenever its connection drops, until it is disconnected on purpose or
+   * replaced. Only the connection comes back: a command that was in flight has already failed
+   * and is never sent again, and change groups have to be created anew.
+   */
+  private superviseCore(coreId: string, client: QrcClient): void {
+    if (this.supervised.has(client)) return;
+    this.supervised.set(client, { delayMs: this.reconnectMinMs, busy: false });
+    client.on("close", () => {
+      const state = this.supervised.get(client);
+      if (!state || state.busy || state.timer) return;
+      console.error(`[q-sys-mcp] Lost the connection to Core "${coreId}"; reconnecting.`);
+      this.scheduleReconnect(coreId, client);
+    });
+    if (!client.isConnected) this.scheduleReconnect(coreId, client);
+  }
+
+  private scheduleReconnect(coreId: string, client: QrcClient): void {
+    const state = this.supervised.get(client);
+    if (!state) return;
+    state.timer = setTimeout(async () => {
+      state.timer = undefined;
+      state.busy = true;
+      try {
+        await client.connect();
+      } catch {
+        // Handled below: still not connected.
+      }
+      state.busy = false;
+      if (this.supervised.get(client) !== state) {
+        await client.disconnect();
+      } else if (client.isConnected) {
+        state.delayMs = this.reconnectMinMs;
+        console.error(`[q-sys-mcp] Reconnected to Core "${coreId}".`);
+      } else {
+        state.delayMs = Math.min(state.delayMs * 2, this.reconnectMaxMs);
+        this.scheduleReconnect(coreId, client);
+      }
+    }, state.delayMs);
+    state.timer.unref();
+  }
+
+  private unsupervise(client: QrcClient): void {
+    clearTimeout(this.supervised.get(client)?.timer);
+    this.supervised.delete(client);
   }
 
   async connect(config: CoreConfig): Promise<QrcEngineStatus | null> {
@@ -204,14 +272,17 @@ export class CoreManager {
       if (!entry) {
         throw new Error(`Unknown Core ID "${coreId}".`);
       }
-      await entry.client.disconnect();
+      this.unsupervise(entry.client);
       this.cores.delete(coreId);
+      await entry.client.disconnect();
       return [coreId];
     }
 
     const ids = [...this.cores.keys()];
-    await Promise.all([...this.cores.values()].map((entry) => entry.client.disconnect()));
+    const entries = [...this.cores.values()];
     this.cores.clear();
+    for (const entry of entries) this.unsupervise(entry.client);
+    await Promise.all(entries.map((entry) => entry.client.disconnect()));
     return ids;
   }
 
@@ -244,6 +315,8 @@ export class CoreManager {
     host: string;
     port: number;
     connected: boolean;
+    /** True while a dropped or offline Core is being retried in the background. */
+    reconnecting: boolean;
     readOnly: boolean;
     maxGainDb?: number;
     lastEngineStatus: QrcEngineStatus | null;
@@ -253,6 +326,7 @@ export class CoreManager {
       host: config.host,
       port: config.port ?? 1710,
       connected: client.isConnected,
+      reconnecting: this.supervised.has(client) && !client.isConnected,
       readOnly: Boolean(config.readOnly),
       maxGainDb: config.maxGainDb,
       lastEngineStatus: client.lastEngineStatus,
