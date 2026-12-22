@@ -47,6 +47,7 @@ export class QrcClient extends EventEmitter {
 
   private socket: net.Socket | null = null;
   private connected = false;
+  private connecting: Promise<QrcEngineStatus> | null = null;
   private nextId = 1;
   private rxBuffer = Buffer.alloc(0);
   private framesReceived = 0;
@@ -79,52 +80,67 @@ export class QrcClient extends EventEmitter {
     return [...this._statusHistory];
   }
 
+  /** Resolves once the Core has accepted the logon and answered. Until then `isConnected` is false. */
   async connect(): Promise<QrcEngineStatus | null> {
     if (this.isConnected) {
       return this._lastEngineStatus;
     }
+    // Two callers at once share one attempt, so neither replaces the other's socket.
+    if (!this.connecting) {
+      const attempt = this.open().finally(() => {
+        if (this.connecting === attempt) this.connecting = null;
+      });
+      this.connecting = attempt;
+    }
+    return this.connecting;
+  }
+
+  private async open(): Promise<QrcEngineStatus> {
+    const socket = net.createConnection({ host: this.host, port: this.port });
+    this.socket = socket;
 
     await new Promise<void>((resolve, reject) => {
-      const socket = net.createConnection({ host: this.host, port: this.port });
-      this.socket = socket;
-
-      const onConnectError = (err: Error) => {
+      const fail = (message: string) => {
         // Left running, this timer would later drop the socket of a newer attempt.
         clearTimeout(connectTimer);
         socket.destroy();
-        this.socket = null;
-        reject(new Error(`Failed to connect to Q-SYS Core at ${this.host}:${this.port}: ${err.message}`));
+        if (this.socket === socket) this.socket = null;
+        reject(new Error(message));
       };
+      const onConnectError = (err: Error) =>
+        fail(`Failed to connect to Q-SYS Core at ${this.host}:${this.port}: ${err.message}`);
+      const onEarlyClose = () => fail(`Connection to ${this.host}:${this.port} was closed before it was ready`);
+      const connectTimer = setTimeout(
+        () => fail(`Connection timed out after ${this.requestTimeoutMs}ms (${this.host}:${this.port})`),
+        this.requestTimeoutMs
+      );
 
-      const connectTimer = setTimeout(() => {
-        socket.removeListener("error", onConnectError);
-        socket.destroy();
-        this.socket = null;
-        reject(new Error(`Connection timed out after ${this.requestTimeoutMs}ms (${this.host}:${this.port})`));
-      }, this.requestTimeoutMs);
-
-      socket.once("error", onConnectError);
+      // Stays on after a failure, so a late error on a dead socket is never uncaught.
+      socket.on("error", onConnectError);
+      socket.once("close", onEarlyClose);
       socket.once("connect", () => {
+        if (this.socket !== socket) return onEarlyClose(); // disconnect() was called meanwhile
         clearTimeout(connectTimer);
-        socket.removeListener("error", onConnectError);
-        this.connected = true;
         this.rxBuffer = Buffer.alloc(0);
         this.attachSocketListeners(socket);
-        this.startKeepAlive();
+        socket.removeListener("error", onConnectError);
+        socket.removeListener("close", onEarlyClose);
         resolve();
       });
     });
 
-    // Fetch current engine status right away (also verifies auth succeeded)
     try {
       if (this.username) {
-        await this.logon(this.username, this.password ?? "");
+        await this.transmit(socket, "Logon", { User: this.username, Password: this.password ?? "" });
       }
-      const status = await this.getStatus();
+      const status = await this.transmit<QrcEngineStatus>(socket, "StatusGet", 0);
+      if (this.socket !== socket) throw new Error("QRC client disconnected");
+      this.connected = true;
+      this.startKeepAlive();
       this.recordEngineStatus(status);
       return status;
     } catch (err) {
-      await this.disconnect();
+      if (this.socket === socket) await this.disconnect();
       throw err;
     }
   }
@@ -132,6 +148,7 @@ export class QrcClient extends EventEmitter {
   async disconnect(): Promise<void> {
     this.stopKeepAlive();
     this.connected = false;
+    this.connecting = null;
     this.rejectAllPending(new Error("QRC client disconnected"));
     if (this.socket) {
       const sock = this.socket;
@@ -148,12 +165,15 @@ export class QrcClient extends EventEmitter {
   }
 
   private attachSocketListeners(socket: net.Socket): void {
+    // Anything from a socket that was replaced or closed on purpose is ignored.
     socket.on("data", (chunk: Buffer) => {
+      if (this.socket !== socket) return;
       this.rxBuffer = Buffer.concat([this.rxBuffer, chunk]);
       this.drainBuffer();
     });
 
     socket.on("error", (err: Error) => {
+      if (this.socket !== socket) return;
       this.emit("error", err);
     });
 
@@ -262,7 +282,11 @@ export class QrcClient extends EventEmitter {
     if (!this.isConnected || !this.socket) {
       throw new Error(`Not connected to Q-SYS Core (${this.host}:${this.port})`);
     }
+    return this.transmit<T>(this.socket, method, params);
+  }
 
+  /** Sends on one socket. Only `open()` calls this directly, before the connection is ready for others. */
+  private transmit<T = unknown>(socket: net.Socket, method: string, params: unknown): Promise<T> {
     const id = this.nextId++;
     const payload: QrcJsonRpcRequest = {
       jsonrpc: "2.0",
@@ -285,7 +309,7 @@ export class QrcClient extends EventEmitter {
       });
 
       const wire = `${JSON.stringify(payload)}\0`;
-      this.socket!.write(wire, "utf8", (err) => {
+      socket.write(wire, "utf8", (err) => {
         if (err) {
           clearTimeout(timer);
           this.pending.delete(id);

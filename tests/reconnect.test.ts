@@ -98,4 +98,80 @@ describe("automatic reconnect", () => {
     expect(client.isConnected).toBe(false);
     await new Promise((resolve) => silent.close(resolve));
   });
+
+  describe("while a Core is still starting", () => {
+    // Accepts the connection, and answers only when told to.
+    let sockets: net.Socket[];
+    let received: { id: number; method: string }[];
+    let server: net.Server;
+    let client: QrcClient;
+    const answer = (socket: net.Socket, id: number, result: unknown = { State: "Active" }) =>
+      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\0`);
+
+    beforeEach(async () => {
+      sockets = [];
+      received = [];
+      server = net.createServer((socket) => {
+        sockets.push(socket);
+        socket.on("error", () => {});
+        socket.on("data", (d) => received.push(...d.toString().split("\0").filter(Boolean).map((f) => JSON.parse(f))));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      client = new QrcClient({ host: "127.0.0.1", port: (server.address() as net.AddressInfo).port, username: "av", password: "pw" });
+    });
+    afterEach(async () => {
+      await client.disconnect();
+      sockets.forEach((s) => s.destroy());
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const methods = () => received.map((r) => r.method);
+
+    it("isn't connected, and sends nothing for callers, until logon and status are done", async () => {
+      const connecting = Promise.all([client.connect(), client.connect()]);
+      await vi.waitFor(() => expect(methods()).toEqual(["Logon"]));
+      expect(client.isConnected).toBe(false);
+      await expect(client.setNamedControl("Mute", 1)).rejects.toThrow(/Not connected/);
+      answer(sockets[0]!, received[0]!.id, true);
+      await vi.waitFor(() => expect(methods()).toEqual(["Logon", "StatusGet"]));
+      expect(client.isConnected).toBe(false);
+      answer(sockets[0]!, received[1]!.id);
+      await connecting;
+      expect(client.isConnected).toBe(true);
+      // Two callers, one connection.
+      expect(sockets).toHaveLength(1);
+      expect(methods()).toEqual(["Logon", "StatusGet"]);
+    });
+
+    it("a disconnect part way through ends the attempt", async () => {
+      const connecting = client.connect();
+      const failed = expect(connecting).rejects.toThrow(/disconnected/);
+      await vi.waitFor(() => expect(methods()).toEqual(["Logon"]));
+      await client.disconnect();
+      await failed;
+      expect(client.isConnected).toBe(false);
+
+      const early = client.connect();
+      const earlyFailed = expect(early).rejects.toThrow(/closed before it was ready/);
+      await client.disconnect();
+      await earlyFailed;
+      expect(client.isConnected).toBe(false);
+    });
+
+    it("ignores late data from a socket it has let go of", async () => {
+      const notified = vi.fn();
+      client.on("notification", notified);
+      const connecting = client.connect();
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      answer(sockets[0]!, received[0]!.id, true);
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      answer(sockets[0]!, received[1]!.id);
+      await connecting;
+      const old = (client as unknown as { socket: net.Socket }).socket;
+      const gone = client.disconnect();
+      old.emit("data", Buffer.from('{"jsonrpc":"2.0","method":"EngineStatus","params":{"State":"Fault"}}\0{"half'));
+      await gone;
+      expect(notified).not.toHaveBeenCalled();
+      expect(client.lastEngineStatus).toMatchObject({ State: "Active" });
+    });
+  });
 });
