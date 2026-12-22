@@ -44,6 +44,8 @@ export class PersistentAuditLog {
     this.maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
     this.keep = Math.max(1, options.keep ?? 5);
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    const fd = openSync(this.path, "a", 0o600);
+    closeSync(fd);
     this.ensureTrailingNewline();
   }
 

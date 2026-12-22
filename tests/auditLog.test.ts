@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -9,12 +10,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersistentAuditLog, REDACTED, redact } from "../src/audit/auditLog.js";
 import { runSelfHeal } from "../src/diagnostics/selfHeal.js";
 import { MockQsysCore } from "../src/mock/mockCore.js";
 import { CoreManager } from "../src/qrc/manager.js";
 import { QsysStatusCode, type WriteAuditEntry } from "../src/qrc/types.js";
+import { createQsysMcpServer } from "../src/server.js";
 
 const tempDirs: string[] = [];
 
@@ -228,6 +232,119 @@ describe("CoreManager persistent audit & cross-restart rollback (ROADMAP 5.1)", 
       expect(secondRb.skipped).toEqual([]);
       await manager3.disconnect();
     } finally {
+      await mockCore.stop();
+    }
+  });
+
+  it("checks log file writability at startup even when the parent directory already exists", () => {
+    const dir = makeTempDir();
+    // Parent directory exists so mkdirSync succeeds, but audit.jsonl is a directory so openSync('a') fails (EISDIR)
+    const badFilePath = join(dir, "audit.jsonl");
+    mkdirSync(badFilePath);
+
+    const warnSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fallback = new CoreManager({
+        auditLogPath: badFilePath,
+        auditLogFallbackToMemory: true,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatch(/falling back to in-memory audit log/i);
+      fallback.recordAudit({ coreId: "c1", action: "set_control", target: "MainMute", newValue: 1 });
+      expect(fallback.getAuditLog("c1")).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(() => new CoreManager({ auditLogPath: badFilePath })).toThrow();
+  });
+
+  it("reports a successful Core change and keeps the in-memory entry when audit append fails", async () => {
+    const logDir = join(makeTempDir(), "audit-dir");
+    const auditPath = join(logDir, "audit.jsonl");
+    const mockCore = new MockQsysCore();
+    await mockCore.start(0);
+
+    const manager = new CoreManager({ auditLogPath: auditPath });
+    await manager.connect({ id: "c1", host: "127.0.0.1", port: mockCore.port });
+    const server = createQsysMcpServer(manager);
+    const client = new Client({ name: "test", version: "0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+
+    const warnSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Remove the log directory after startup so the next append fails with ENOENT
+      rmSync(logDir, { recursive: true, force: true });
+
+      const result = await client.callTool({
+        name: "qsys_set_control",
+        arguments: { coreId: "c1", name: "SystemMute", value: 1 },
+      });
+      expect(result.isError).toBeFalsy();
+
+      // Core state actually changed and the in-memory audit entry was retained
+      const current = await manager.resolveCore("c1").client.getNamedControls(["SystemMute"]);
+      expect(current[0]?.Value).toBe(1);
+      const entries = manager.getAuditLog("c1");
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ action: "set_control", target: "SystemMute", newValue: { value: 1 } });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toMatch(/failed to persist audit entry/i);
+    } finally {
+      warnSpy.mockRestore();
+      await client.close();
+      await manager.disconnect();
+      await mockCore.stop();
+    }
+  });
+
+  it("completes a multi-entry rollback and reports all restored controls when audit append fails", async () => {
+    const logDir = join(makeTempDir(), "audit-dir");
+    const auditPath = join(logDir, "audit.jsonl");
+    const mockCore = new MockQsysCore({ injectInitialIssues: true });
+    mockCore.addComponent("Mic_Preamp", "mic_preamp", [
+      { Name: "status", Type: "Status", Value: QsysStatusCode.OK, String: "OK" },
+      { Name: "gain", Type: "Float", Value: 15, String: "15.0dB", ValueMin: -60, ValueMax: 30 },
+      { Name: "clip", Type: "Boolean", Value: 1, String: "true" },
+      { Name: "rms.meter", Type: "Float", Value: -12, String: "-12.0dB" },
+    ]);
+    await mockCore.start(0);
+
+    const manager = new CoreManager({ auditLogPath: auditPath });
+    await manager.connect({ id: "heal-core", host: "127.0.0.1", port: mockCore.port });
+
+    const warnSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const live = await runSelfHeal(manager, {
+        coreId: "heal-core",
+        dryRun: false,
+        clipAttenuationDb: 6,
+        verifyDelayMs: 15,
+      });
+      expect(live.executedActions.length).toBeGreaterThanOrEqual(2);
+
+      // Break disk persistence before rolling back the multi-entry batch
+      rmSync(logDir, { recursive: true, force: true });
+
+      const rb = await manager.rollback({ coreId: "heal-core", batchId: live.batchId });
+      expect(rb.rolledBack.length).toBeGreaterThanOrEqual(2);
+      expect(rb.skipped).toEqual([]);
+
+      // All controls in the batch were restored on the Core
+      const { client } = manager.resolveCore("heal-core");
+      const amp = await client.getComponentValues("Amp_CXQ_4K4", ["standby"]);
+      expect(amp.Controls[0]?.Value).toBe(1);
+      const mic = await client.getComponentValues("Mic_Preamp", ["gain"]);
+      expect(mic.Controls[0]?.Value).toBe(15);
+
+      // Rollback audit entries were kept in memory and warnings were logged
+      const rollbackEntries = manager.getAuditLog("heal-core").filter((e) => e.action === "rollback");
+      expect(rollbackEntries.length).toBe(rb.rolledBack.length);
+      expect(warnSpy).toHaveBeenCalledTimes(rb.rolledBack.length);
+    } finally {
+      warnSpy.mockRestore();
+      await manager.disconnect();
       await mockCore.stop();
     }
   });

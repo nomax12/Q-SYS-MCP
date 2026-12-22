@@ -280,7 +280,15 @@ export class CoreManager {
     if (this.auditLog.length > this.maxAuditEntries) {
       this.auditLog.shift();
     }
-    this.persistentAudit?.append(full);
+    if (this.persistentAudit) {
+      try {
+        this.persistentAudit.append(full);
+      } catch (err) {
+        console.error(
+          `[q-sys-mcp] Warning: failed to persist audit entry ${full.id} to ${this.persistentAudit.path} (${(err as Error).message}); entry retained in memory.`
+        );
+      }
+    }
     return full;
   }
 
