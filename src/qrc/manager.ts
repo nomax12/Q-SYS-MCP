@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { PersistentAuditLog, type AuditLogOptions } from "../audit/auditLog.js";
 import { QrcClient } from "./client.js";
 import type { CoreConfig, QrcEngineStatus, WriteAuditEntry } from "./types.js";
 
@@ -7,11 +10,37 @@ export interface ManagedCore {
   client: QrcClient;
 }
 
+export interface CoreManagerOptions {
+  /** Optional path to a JSONL file for persisting write audit entries across restarts. */
+  auditLogPath?: string;
+  /**
+   * When true, if opening/creating `auditLogPath` fails (for example in a read-only
+   * environment when using the default path), log a warning to stderr and continue
+   * with an in-memory audit log instead of throwing. Default false.
+   */
+  auditLogFallbackToMemory?: boolean;
+  /** Maximum bytes per audit log file before rotating (default 10 MiB). */
+  auditMaxBytes?: number;
+  /** Number of rotated audit log files to retain (default 5). */
+  auditKeepFiles?: number;
+  /** Maximum number of recent audit entries kept in memory (default 200). */
+  maxAuditEntries?: number;
+  /** Optional default caller identifier recorded on audit entries. */
+  defaultCaller?: string;
+}
+
+/** Per-user default audit log path that does not depend on the current working directory. */
+export function defaultAuditLogPath(): string {
+  return join(homedir(), ".q-sys-mcp", "audit.jsonl");
+}
+
 export type CoreRegisteredListener = (
   coreId: string,
   client: QrcClient,
   config: CoreConfig
 ) => void;
+
+const AUDIT_ID_RE = /^audit-(\d+)$/;
 
 /**
  * Manages multiple named Q-SYS Core QRC connections, safety guardrails, and write audit logs.
@@ -19,8 +48,66 @@ export type CoreRegisteredListener = (
 export class CoreManager {
   private cores = new Map<string, ManagedCore>();
   private auditLog: WriteAuditEntry[] = [];
-  private readonly maxAuditEntries = 200;
+  private readonly maxAuditEntries: number;
+  private readonly defaultCaller?: string;
+  private persistentAudit?: PersistentAuditLog;
   private registerListeners = new Set<CoreRegisteredListener>();
+
+  constructor(options?: CoreManagerOptions) {
+    this.maxAuditEntries = Math.max(1, options?.maxAuditEntries ?? 200);
+    this.defaultCaller = options?.defaultCaller;
+    if (options?.auditLogPath) {
+      try {
+        this.configureAuditLog({
+          path: options.auditLogPath,
+          maxBytes: options.auditMaxBytes,
+          keep: options.auditKeepFiles,
+        });
+      } catch (err) {
+        if (options.auditLogFallbackToMemory) {
+          this.persistentAudit = undefined;
+          console.error(
+            `[q-sys-mcp] Warning: could not initialize persistent audit log at ${options.auditLogPath} (${(err as Error).message}); falling back to in-memory audit log.`
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+  }
+
+  /**
+   * Attach a persistent JSONL audit log and reload the newest entries from disk
+   * so `getAuditLog` and `rollback` survive process restarts.
+   */
+  configureAuditLog(options: AuditLogOptions): void {
+    this.persistentAudit = new PersistentAuditLog(options);
+    const loaded = this.persistentAudit.readRecent(this.maxAuditEntries);
+
+    const rolledBackIds = new Set<string>();
+    let maxSeq = 0;
+    for (const entry of loaded) {
+      if (entry.action === "rollback" && entry.rolledBackAuditId) {
+        rolledBackIds.add(entry.rolledBackAuditId);
+      }
+      const match = AUDIT_ID_RE.exec(entry.id);
+      if (match) {
+        const seq = Number(match[1]);
+        if (seq > maxSeq) maxSeq = seq;
+      }
+    }
+
+    for (const entry of loaded) {
+      if (rolledBackIds.has(entry.id)) {
+        entry.rolledBack = true;
+      }
+    }
+
+    this.auditLog = loaded.slice(-this.maxAuditEntries);
+    if (maxSeq >= this.auditSeq) {
+      this.auditSeq = maxSeq + 1;
+    }
+  }
 
   onCoreRegistered(listener: CoreRegisteredListener): () => void {
     this.registerListeners.add(listener);
@@ -33,6 +120,10 @@ export class CoreManager {
   }
 
   async loadFromEnvironment(): Promise<void> {
+    if (!this.persistentAudit && process.env.QSYS_AUDIT_LOG_PATH) {
+      this.configureAuditLog({ path: process.env.QSYS_AUDIT_LOG_PATH });
+    }
+
     const configPath = process.env.QSYS_CORES_CONFIG;
     if (configPath && fs.existsSync(configPath)) {
       const raw = fs.readFileSync(configPath, "utf8");
@@ -175,14 +266,28 @@ export class CoreManager {
   private auditSeq = 1;
 
   recordAudit(entry: Omit<WriteAuditEntry, "id" | "timestamp">): WriteAuditEntry {
+    const caller = entry.caller ?? this.defaultCaller;
+    const oldValue = entry.oldValue !== undefined ? entry.oldValue : entry.previousValue;
     const full: WriteAuditEntry = {
       id: `audit-${String(this.auditSeq++).padStart(4, "0")}`,
       timestamp: new Date().toISOString(),
       ...entry,
+      ...(caller !== undefined ? { caller } : {}),
+      control: entry.control ?? entry.target,
+      ...(oldValue !== undefined ? { oldValue } : {}),
     };
     this.auditLog.push(full);
     if (this.auditLog.length > this.maxAuditEntries) {
       this.auditLog.shift();
+    }
+    if (this.persistentAudit) {
+      try {
+        this.persistentAudit.append(full);
+      } catch (err) {
+        console.error(
+          `[q-sys-mcp] Warning: failed to persist audit entry ${full.id} to ${this.persistentAudit.path} (${(err as Error).message}); entry retained in memory.`
+        );
+      }
     }
     return full;
   }
@@ -251,6 +356,7 @@ export class CoreManager {
           target: entry.target,
           previousValue: entry.newValue,
           newValue: restoreVal,
+          rolledBackAuditId: entry.id,
         });
         rolledBack.push({ auditId: entry.id, target: entry.target, restored: restoreVal });
       } else if (entry.action === "set_component") {
@@ -277,6 +383,7 @@ export class CoreManager {
           target: entry.target,
           previousValue: entry.newValue,
           newValue: controlsToRestore,
+          rolledBackAuditId: entry.id,
         });
         rolledBack.push({ auditId: entry.id, target: entry.target, restored: controlsToRestore });
       }

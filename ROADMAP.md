@@ -128,7 +128,7 @@ An MCP (Model Context Protocol) server that lets AI agents **monitor**, **diagno
 These items come from the cross-PR review of #1–#9. By the time those PRs land, the server exposes about 60 tools, several of which make live changes. The priorities below harden that surface before it is deployed on an AV VLAN (Phase 4 Docker). Work them roughly in order. Ship **one PR per item**, following `AGENTS.md`.
 
 #### P0 — Safety hardening (do before Phase 4 Docker deployment)
-- [ ] **5.1 Persistent audit log** **(gateway G0.4)**
+- [x] **5.1 Persistent audit log** **(gateway G0.4)** *(Implemented)*
   - The audit log currently lives only in memory (200 entries, `CoreManager.auditLog`). It is lost on restart, which also makes `qsys_rollback` impossible after a crash or redeploy.
   - Append every `WriteAuditEntry` to a JSONL file (`QSYS_AUDIT_LOG_PATH`, default `./data/audit.jsonl`) and reload the newest entries on startup. Add size-based rotation.
   - Keep the entry's field names joinable with the gateway's `GatewayAuditEntry` (caller, Core, control, old value, new value).

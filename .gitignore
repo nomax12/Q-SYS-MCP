@@ -4,3 +4,4 @@ dist/
 .env
 cores.json
 generated-plugins/
+data/

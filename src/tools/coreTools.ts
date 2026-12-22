@@ -627,7 +627,7 @@ export function registerCoreTools(server: McpServer, manager: CoreManager): void
 
   server.tool(
     "qsys_rollback",
-    "Safely roll back previous control or component writes recorded in the audit log — by batchId (e.g. an entire qsys_self_heal run), specific auditId, or the last N writes.",
+    "Safely roll back previous control or component writes recorded in the audit log — by batchId (e.g. an entire qsys_self_heal run), specific auditId, or the last N writes. Only the newest 200 audit entries are retained in memory and reloaded on restart.",
     {
       coreId: coreIdSchema,
       batchId: z.string().optional().describe("Roll back all writes from a specific self-heal batchId."),

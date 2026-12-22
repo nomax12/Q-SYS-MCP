@@ -3,7 +3,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CoreManager } from "./qrc/manager.js";
+import { CoreManager, defaultAuditLogPath } from "./qrc/manager.js";
 import { RoomRegistry } from "./rooms/roomRegistry.js";
 import { AlertWebhookManager } from "./alerts/webhookMonitor.js";
 import {
@@ -145,7 +145,12 @@ async function startHttp(
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
-  const manager = new CoreManager();
+  const explicitAuditPath = process.env.QSYS_AUDIT_LOG_PATH?.trim();
+  const manager = new CoreManager({
+    auditLogPath: explicitAuditPath || defaultAuditLogPath(),
+    auditLogFallbackToMemory: !explicitAuditPath,
+    defaultCaller: process.env.QSYS_CALLER_ID || undefined,
+  });
   const rooms = new RoomRegistry();
   rooms.loadFromEnvironment();
   const alerts = new AlertWebhookManager();
